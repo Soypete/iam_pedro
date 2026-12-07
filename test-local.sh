@@ -19,7 +19,7 @@ fi
 
 if [ -z "$LLAMA_CPP_PATH" ]; then
     echo "ERROR: LLAMA_CPP_PATH environment variable not set"
-    echo "Example: export LLAMA_CPP_PATH='http://100.121.229.114:8000'"
+    echo "Example: export LLAMA_CPP_PATH='http://100.93.195.29:8000'"
     exit 1
 fi
 

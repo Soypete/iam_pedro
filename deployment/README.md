@@ -11,7 +11,7 @@ Pedro's bots (Discord, Twitch, Keepalive) run as pods in a k3s cluster administe
 | refurb | worker | `100.70.90.12` |
 
 - **ZOT Registry**: `100.81.89.62:5000` (HTTP, no auth)
-- **LLM Service**: `http://100.121.229.114:8080` (llama.cpp / vLLM)
+- **LLM Service**: `http://100.93.195.29:8000` (llama.cpp / vLLM)
 - **Namespace**: `chatbot`
 - **Helm Release**: `pedro`
 - **Helm Chart**: `charts/pedro-bots/`
@@ -198,7 +198,7 @@ The model name in `charts/pedro-bots/values.yaml` must match the INI section nam
 
 ```bash
 # Check what model the server reports
-curl http://100.121.229.114:8080/v1/models
+curl http://100.93.195.29:8000/v1/models
 ```
 
 Then update `values.yaml` and do a `helm upgrade`.
