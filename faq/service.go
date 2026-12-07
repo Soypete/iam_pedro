@@ -240,7 +240,9 @@ Generate a brief, friendly chat response (under 400 characters) that naturally a
 
 	response, err := s.llm.GenerateContent(ctx, messages,
 		llms.WithTemperature(0.7),
-		llms.WithMaxTokens(100),
+		// The model may think before it answers and that counts against this limit, so leave
+		// room for both. Reply length is capped by the prompt and the truncation below.
+		llms.WithMaxTokens(2048),
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to generate LLM response: %w", err)
