@@ -13,9 +13,9 @@ discordBot:
     tag: df12033
   env:
     - name: MODEL
-      value: "qwen3.6-27b-mtp"
+      value: "qwen3.8-27b"
     - name: LLAMA_CPP_PATH
-      value: "http://100.121.229.114:8000"
+      value: "http://100.93.195.29:8000"
 
 twitchBot:
   enabled: true
@@ -26,9 +26,9 @@ twitchBot:
     tag: fix-lo-db
   env:
     - name: MODEL
-      value: "qwen3.6-27b-mtp"
+      value: "qwen3.8-27b"
     - name: LLAMA_CPP_PATH
-      value: "http://100.121.229.114:8000"
+      value: "http://100.93.195.29:8000"
     - name: POSTGRES_URL
       value: "postgres://postgres:password@postgres.chatbot.svc.cluster.local:5432/postgres?sslmode=disable"
     - name: OAUTH_REDIRECT_HOST
@@ -70,7 +70,7 @@ keepalive:
     - name: TWITCH_BOT_AUTH_URL
       value: "http://pedro-twitch:6060/healthz/auth"
     - name: LLAMA_CPP_PATH
-      value: "http://100.121.229.114:8000"
+      value: "http://100.93.195.29:8000"
     - name: CHECK_INTERVAL
       value: "60"
     - name: ALERT_INTERVAL
