@@ -1,0 +1,68 @@
+# Clef moderator — loop progress
+
+Spec: `~/Code/go-projects/clef-moderator-loop/SPEC.md` (owner amendments at the top win).
+Code: worktree `~/Code/go-projects/iam_pedro-clef`, branch `feat/clef-moderator`, dir `clef-moderator/`.
+Loop scope: Gates A–E, then F up to the Kei runtime token.
+
+## Gate status
+
+| Gate | Status | Evidence / next |
+|---|---|---|
+| A Discovery | **green** | Resolved paths below; D1–D4, D8 recorded (D5–D7 defaults) |
+| B Offline green | started | Ch08 baseline imported (b9dd7e9): `uv run --frozen pytest -q` → 347 passed, 1 skipped |
+| C Kei pieces | not started | |
+| D OpenShell local | not started | |
+| E Gateway/API tests | not started | |
+| F Deploy (test guild) | not started | needs Kei runtime token |
+
+## Resolved paths (2026-12-14, iteration 1)
+
+| Thing | Resolved to | How checked |
+|---|---|---|
+| Machine | `miriah-macbook` (MacBook Pro), personal tailnet `tail6fbc5` | `hostname`, `tailscale status` |
+| Kube context / namespace | `default` → blue1 API `:6443`; namespace `chatbot` | `kubectl config get-contexts`, `kubectl get ns` |
+| Tutorial | `~/Code/pedro-repos/soypete-agent-tutorials` @ `819c701` (= origin/main) | `git fetch && git status -sb` |
+| Ch08 solution | `projects/clef-moderator/steps/08-live-with-care/solution` | 347 passed locally (the README says 317; later swap chapters added tests) |
+| Deploy repo (D1) | `~/Code/go-projects/iam_pedro` (Soypete/iam_pedro); worktree `../iam_pedro-clef` | |
+| pedrogpt | `http://pedrogpt:8000` (MagicDNS, tailnet). **From pods:** CoreDNS can't resolve `ts.net`, so use `100.68.82.47` or a Tailscale egress Service (pedro-ops `docs/gpu-models.md` §Addressing) | `curl pedrogpt:8000/v1/models` → `clef` listed (unloaded), `qwen3.8-27b` loaded |
+| Clef preset | pedro-ops `scripts/pedrogpt/presets/router.ini` `[clef]` (Q8_0, ctx 16384, batch 2048) | grep |
+| Zot registry | `blue1:5000` (MagicDNS) = `100.81.89.62:5000` | `curl blue1:5000/v2/` → 200. `/v2/_catalog` returns `[]` (empty, or listing disabled?), to check before Gate F |
+| Kei control plane | In the cluster: Tailscale-fronted `kei-abac`, `kei-oidc`, `kei-web` (namespace `tailscale` proxies) | `kubectl get svc -A` |
+| kei-proxy image pattern | `~/Code/haikei/kei-chat-harness/Dockerfile.discord` + `kei-proxy.version` (0.6.10) + `scripts/{require-pinned,install}-kei-proxy.sh`, `scripts/discord-entrypoint.sh` | read |
+| AgentWare | `~/Code/go-projects/pedro-agentware` (Soypete/pedro-agentware) | `ls` |
+| Container tooling | podman (machine `pedro` running); `docker` is aliased to podman | `podman machine list` |
+| OpenShell CLI | `/opt/homebrew/bin/openshell` | `which` |
+| Kei CLI | `~/.local/bin/kei` | `which` |
+| Wiki | `~/code/wiki`, `wiki` CLI. No `clef` entries on this machine (they were on the other machine) | `wiki search clef` |
+| pi-agent-template, kei-connector-contracts | TBD (Kei research agent) | |
+
+## Decisions
+
+- **D1 — code location:** `iam_pedro/clef-moderator/` (owner pre-approved). CI: `Go` and `CodeQL` are green on main. `Docker Publish` failed on 2026-12-07 (publish-discord) and doesn't affect a new Python image built with podman → Zot, as AGENTS.md describes.
+- **D2 — chart:** **own chart `iam_pedro/charts/clef-moderator`, own Helm release `clef-moderator`, namespace `chatbot`**, not a component of `charts/pedro-bots`. Reason: the live release `pedro` (rev 44, 2026-08-06) has drifted from the chart. It runs twitch `auth-fix3` and keepalive `auth-fix6`, while `main` pins `fix-lo-db` for both, enables a discord bot whose template isn't on main, and points `LLAMA_CPP_PATH` at the dead pedrogpt IP `100.93.195.29`. A `helm upgrade pedro` to add Clef would roll Twitch and keepalive too. That's the "chart state makes it unsafe" case in the spec. Keepalive can still probe `http://clef-moderator.chatbot.svc.cluster.local:<port>/healthz` (Gate H). Long-running Deployment with an in-process scorer.
+- **D3 — action execution: harness-executor tools + service-principal session.** Same pattern as kei-chat-harness `/bug` (`principal_sessions.py`, `kei_proxy_client.authorize_harness_tool`, `harness/tool_registration.py`). The bot registers two tools with `operation_class="write"` and `route={"harness_executor":{"executor":"clef-moderator","registration":<name>}}` through `haikeilabs.agentware.toolspec.register_tool_specs` (`POST /v1/tools:register`). It opens `PUT /v1/session {"schema":"kei.session/v2","service_principal_name":"clef-moderator"}` with a bearer `KEI_RUNTIME_TOKEN` over the kei-proxy unix socket, then calls `POST /v1/authorize` with `X-Kei-Session` before each action. On `permit` it calls Discord REST with its own bot token; anything else means no action. kei-connector-runtime is decision-only (ADR-039; `connectors:invoke` removed in HAI-724), so the alternative path doesn't exist.
+  - **Tools:** `discord.timeout_member` (resource `guilds/<g>/members/<u>`, args `duration_s`) and `discord.post_warning` (resource `channels/<c>/messages`). Undo goes through the same tools: `discord.timeout_member` with `duration_s=0` clears the timeout, and the retraction is a `discord.post_warning`.
+  - **Decision id:** the authorize response has no `decision_id`. The action log stores the **`span_id`** we send (a UUID per action) plus the `session_id`, `policy_id` and `policy_bundle_version` that come back. Kei audit events key on span_id + session_id.
+  - `on_behalf_of` is not sent: the actor is the bot itself.
+- **D4 — new Kei capabilities: none.** The legacy `contract`/`providers` registry is frozen (kei-connector-contracts `docs/proposals/0001-operation-contracts.md`, owner amendment 2026-11-15: "no new providers or entries"). The contract says a Discord write "is an agent action tool". So `member.timeout`/`message.create` become the two harness-executor tools in D3, granted by policy `--allow tool:discord.timeout_member` etc. There are no contract PRs. The "member lists are personal data" concern doesn't arise: there is still no member read, and the tool acts on one id.
+- **D5 — warning:** a reply in the channel to the flagged message from a config template that mentions only the author and links the server rules. No DMs. Rate-limited to one per user per 10 min (config).
+- **D6 — latency:** to be measured in Gate E/F.
+- **D7 — action policy:** spec defaults in `policy/actions.v1.json` (pending owner confirmation).
+- **D8 — AgentWare: use `haikeilabs-agentware==0.20.0`** (the SDK kei-chat-harness pins) for `ToolSpec`/`register_tool_specs` and `KeiProxySocketAuthorizeClient`. `pedro-agentware` has no Kei code (no KeiScope, no ToolSpec). Updating it isn't needed for this path; the owner asked to update pedro-agentware, so that is flagged as an open question.
+- **kei-proxy pin:** 0.16.2 (kei-chat-harness origin/main). Install it from the S3 release with a sha256 check, as `scripts/install-kei-proxy.sh` does.
+- **Gate D vs. service principals (limitation found):** under OpenShell placeholder-token mode kei-proxy serves only tokenless routes. `PUT /v1/session` and `/v1/tools:register` answer 401 (kei-connector-runtime `docs/openshell.md:41-47,70`). So Gate D can prove `/healthz`, one Clef call, an **owner-session** authorize, and the egress block. The service-principal session plus tool registration can only be proven with a real `KEI_RUNTIME_TOKEN` (Gate C/F). The only published image is the Pi image `public.ecr.aws/o1a1k4g0/pi-agent:v0.1.0` (kei-proxy 0.16.0, Node base). Gate D uses it as the sandbox base, with the bot's Python added.
+
+## Open items for the owner
+
+- Rotate the leaked Discord bot token (an uncommitted edit on the other machine) and the Twitch client secret on `origin/main` of `iam_pedro`.
+- `pedro` Helm release drift (see D2). `LLAMA_CPP_PATH=100.93.195.29` in `charts/pedro-bots/values.yaml` is dead since pedrogpt moved back to `100.68.82.47` on 2026-12-14.
+- Confirm the D7 action defaults.
+- Set up the herdr wiki on this MacBook (owner, later). Until then, decisions are captured in this machine's wiki and need merging.
+
+## Pod → tailnet plan (for Gate F)
+
+CoreDNS has no `ts.net` forwarder (`kube-system/coredns` Corefile; no `coredns-custom`). The Tailscale operator is installed (it runs `ts-*` ingress proxies). Plan: a Tailscale **egress** Service in `chatbot` (`type: ExternalName`, annotation `tailscale.com/tailnet-fqdn: pedrogpt.tail6fbc5.ts.net`), so the pod uses `CLEF_BASE_URL=http://pedrogpt-egress.chatbot.svc.cluster.local:8000` and no IP is hard-coded. Check it against the other machine's wiki once it's synced.
+
+## Iteration log
+
+- **It 1 (2026-12-14):** resolved hosts, worktree + baseline import, D1/D2. Next: finish D3 from the Kei research, then Gate B action layer.
