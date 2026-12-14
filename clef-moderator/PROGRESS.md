@@ -9,7 +9,7 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 | Gate | Status | Evidence / next |
 |---|---|---|
 | A Discovery | **green** | Resolved paths below; D1–D4, D8 recorded (D5–D7 defaults) |
-| B Offline green | started | Ch08 baseline imported (b9dd7e9): `uv run --frozen pytest -q` → 347 passed, 1 skipped |
+| B Offline green | **green** | 2026-12-14: `uv run --frozen pytest -q` → **416 passed, 1 skipped** (347 ch08 + 69 new); `ruff check` + `ruff format --check` clean; `mypy` (strict) → no issues in 103 files. See "Gate B evidence" |
 | C Kei pieces | not started | |
 | D OpenShell local | not started | |
 | E Gateway/API tests | not started | |
@@ -52,6 +52,35 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 - **kei-proxy pin:** 0.16.2 (kei-chat-harness origin/main). Install it from the S3 release with a sha256 check, as `scripts/install-kei-proxy.sh` does.
 - **Gate D vs. service principals (limitation found):** under OpenShell placeholder-token mode kei-proxy serves only tokenless routes. `PUT /v1/session` and `/v1/tools:register` answer 401 (kei-connector-runtime `docs/openshell.md:41-47,70`). So Gate D can prove `/healthz`, one Clef call, an **owner-session** authorize, and the egress block. The service-principal session plus tool registration can only be proven with a real `KEI_RUNTIME_TOKEN` (Gate C/F). The only published image is the Pi image `public.ecr.aws/o1a1k4g0/pi-agent:v0.1.0` (kei-proxy 0.16.0, Node base). Gate D uses it as the sandbox base, with the bot's Python added.
 
+## Gate B evidence (2026-12-14)
+
+```
+$ uv run --frozen ruff check . -q && uv run --frozen ruff format --check . -q && echo LINT-OK
+LINT-OK
+$ uv run --frozen mypy
+Success: no issues found in 103 source files
+$ uv run --frozen pytest -q
+416 passed, 1 skipped, 1 warning in 24.85s
+```
+
+What was added (`src/clef/actions/`, `src/clef/ops/`):
+- `actions/model.py`: `ActionKind` = warn, timeout, clear_timeout, retract_warning (nothing else exists); `MAX_TIMEOUT_S = 86400`; `check_limits`.
+- `actions/policy.py` + `policy/actions.v1.json`: D7 defaults. The loader refuses self_harm, unknown or undo actions, durations over the cap, and non-`likely` bands.
+- `actions/plan.py`: a pure planner. No action for OWNER_PING, any self_harm flag, phrase-check cards, needs-human, off_topic/severity, or a flag older than `max_action_latency_s` (900 s). Repeat → escalation for harassment/hate.
+- `actions/kei.py`: service-principal session + authorize + tools:register over the kei-proxy Unix socket (aiohttp), failing closed.
+- `actions/discord_rest.py`: the only Discord writes (member PATCH `communication_disabled_until`; reply POST).
+- `actions/executor.py`: one try per flag; warn rate limit; Kei → Discord → log; owner-only Undo.
+- `actions/store.py` + db schema 5 `actions` table (ids only, `kei_span_id`).
+- Cards get an Action field + an **Undo** button (`act:undo:<id>`, persistent `UndoButton`).
+- `safety/never.py`: Moderate Members moved to `REQUIRED_PERMISSIONS` (required when actions are on); everything else stays forbidden.
+- `ops/health.py`: `/healthz` (503 while the gateway is down), `/livez`, `/metrics` (`clef_gateway_connected`, `clef_queue_depth`, `clef_score_errors_total`, `clef_actions_total{action,category,outcome}`, `clef_self_harm_open`, `clef_last_score_window_timestamp`).
+- Config: `actions {enabled, policy, rules_url}` (off by default), `health_port`.
+- Disclosure: `templates/disclosure-actions.md` is used when actions are on (says warn + timeout up to N h, undo, still no delete/kick/ban/DM, no action on self-harm).
+
+Proof that self-harm, needs-human and forbidden actions never reach the executor or Discord: `tests/test_actions.py` (`test_self_harm_cards_never_act`, `test_a_self_harm_flag_on_a_review_card_still_never_acts`, `test_needs_a_human_look_never_acts[*]`, `test_self_harm_never_reaches_kei_or_discord`, `test_undo_kinds_cannot_be_executed_automatically`, `test_a_kei_deny_means_nothing_reaches_discord`, `test_only_the_likely_scam_reaches_discord`, `test_timeouts_outside_the_cap_are_refused`) and `tests/test_safety_never.py` (source scans pin the two allowed REST routes, with no `/bans`, `DELETE` or roles anywhere).
+
+Tutorial tests changed on purpose (they pinned "never acts"): `test_safety_never.py` (the never list, new scans), `test_bot_gateway.py` (invite perms now include moderate_members), `test_bot_cli.py` (invite permission value), `test_review_discord.py` (UndoButton registered).
+
 ## Open items for the owner
 
 - Rotate the leaked Discord bot token (an uncommitted edit on the other machine) and the Twitch client secret on `origin/main` of `iam_pedro`.
@@ -66,3 +95,4 @@ CoreDNS has no `ts.net` forwarder (`kube-system/coredns` Corefile; no `coredns-c
 ## Iteration log
 
 - **It 1 (2026-12-14):** resolved hosts, worktree + baseline import, D1/D2. Next: finish D3 from the Kei research, then Gate B action layer.
+- **It 1 cont.:** D3/D4/D8 from the Kei research; Gate A green. Gate B action layer built and green. Next: Gate C (Kei service principal, group, policy; needs `kei` login) and Gate E(1) (fake gateway).
