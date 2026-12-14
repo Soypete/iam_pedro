@@ -15,6 +15,10 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 | E Gateway/API tests | (1) **green**, (2) not started | (1) `tests/test_e2e_actions.py`: fake gateway messages → recorded Clef → cards → fake Kei → fake Discord REST → Undo click. 3 passed; full suite 419 passed, 1 skipped. (2) live test guild: needs Gate C (Kei permits) + test-guild tokens |
 | F Deploy (test guild) | prepared | Chart `charts/clef-moderator` (its own release, D2): Deployment (1 replica, Recreate, non-root, read-only rootfs), Service :6060, PVC, ConfigMap bot.json, Tailscale egress Service `pedrogpt-egress` → `pedrogpt.tail6fbc5.ts.net`. `helm lint` OK; `kubectl apply --dry-run=server -n chatbot` OK for all 6 objects; the rendered bot.json passes `clef-bot --check`. Blocked on: Kei runtime token, OpenBao **sealed** (`vault status` → Sealed true) + KV `secret/apps/clef-moderator` + k8s auth role `clef-moderator`, test-guild ids |
 
+## CI
+
+- `.github/workflows/clef-moderator.yml` (2026-12-14): run 49393611672 green: pytest 420 passed / 1 skipped, ruff, ruff format, mypy --strict; helm lint + template.
+
 ## PRs
 
 - Deployment: https://github.com/Soypete/iam_pedro/pull/119 (draft, branch `feat/clef-moderator`)
