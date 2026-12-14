@@ -1,0 +1,79 @@
+{
+  "schema": "kei.tool-manifest/v3",
+  "tools": [
+    {
+      "name": "discord.timeout_member",
+      "service": "discord",
+      "source": "discord",
+      "operation_class": "write",
+      "route": {
+        "harness_executor": {
+          "executor": "clef-moderator",
+          "registration": "discord.timeout_member"
+        }
+      },
+      "description": "Set or clear a temporary Discord member timeout. Never a ban or kick.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "duration_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "guild_id",
+          "user_id",
+          "duration_s"
+        ],
+        "additionalProperties": false
+      },
+      "enabled": true
+    },
+    {
+      "name": "discord.post_warning",
+      "service": "discord",
+      "source": "discord",
+      "operation_class": "write",
+      "route": {
+        "harness_executor": {
+          "executor": "clef-moderator",
+          "registration": "discord.post_warning"
+        }
+      },
+      "description": "Reply to one message with a short moderation notice, or withdraw one.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "warn",
+              "retract_warning"
+            ]
+          }
+        },
+        "required": [
+          "channel_id",
+          "message_id",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "enabled": true
+    }
+  ]
+}

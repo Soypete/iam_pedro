@@ -217,3 +217,12 @@ def test_tools_are_registered_through_the_socket(sock_dir: Path) -> None:
     method, path, body, _ = proxy.requests[0]
     assert (method, path) == ("POST", "/v1/tools:register")
     assert body == tool_manifest()
+
+
+def test_the_checked_in_manifest_matches_the_code() -> None:
+    import json
+
+    from .helpers import ROOT
+
+    on_disk = json.loads((ROOT / "deploy" / "tools.json").read_text(encoding="utf-8"))
+    assert on_disk == tool_manifest()
