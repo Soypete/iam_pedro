@@ -10,9 +10,9 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 |---|---|---|
 | A Discovery | **green** | Resolved paths below; D1–D4, D8 recorded (D5–D7 defaults) |
 | B Offline green | **green** | 2026-12-14: `uv run --frozen pytest -q` → **416 passed, 1 skipped** (347 ch08 + 69 new); `ruff check` + `ruff format --check` clean; `mypy` (strict) → no issues in 103 files. See "Gate B evidence" |
-| C Kei pieces | not started | |
-| D OpenShell local | not started | |
-| E Gateway/API tests | not started | |
+| C Kei pieces | **blocked: owner** | `kei` 0.7.1 → `workspaces list returned 401`: the admin session expired. Needs `kei login` (browser approval by an org owner/admin). Then: `kei service-principals create --name clef-moderator`, group + `kei policy create --allow tool:discord.timeout_member` / `tool:discord.post_warning`, `bind`, and a deny proof |
+| D OpenShell local | started | Production image `deploy/Containerfile` built (podman connection `pedro`, amd64): `kei-proxy 0.16.2`; `clef-bot --check` shows `actions: ON`, `health/metrics port: 6060`; `clef-disclosure` renders the actions text. OpenShell sandbox run pending (the authorize allow needs an installation → Gate C login) |
+| E Gateway/API tests | (1) **green**, (2) not started | (1) `tests/test_e2e_actions.py`: fake gateway messages → recorded Clef → cards → fake Kei → fake Discord REST → Undo click. 3 passed; full suite 419 passed, 1 skipped. (2) live test guild: needs Gate C (Kei permits) + test-guild tokens |
 | F Deploy (test guild) | not started | needs Kei runtime token |
 
 ## Resolved paths (2026-12-14, iteration 1)
