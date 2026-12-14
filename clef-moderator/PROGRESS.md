@@ -15,6 +15,17 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 | E Gateway/API tests | (1) **green**, (2) not started | (1) `tests/test_e2e_actions.py`: fake gateway messages → recorded Clef → cards → fake Kei → fake Discord REST → Undo click. 3 passed; full suite 419 passed, 1 skipped. (2) live test guild: needs Gate C (Kei permits) + test-guild tokens |
 | F Deploy (test guild) | prepared | Chart `charts/clef-moderator` (its own release, D2): Deployment (1 replica, Recreate, non-root, read-only rootfs), Service :6060, PVC, ConfigMap bot.json, Tailscale egress Service `pedrogpt-egress` → `pedrogpt.tail6fbc5.ts.net`. `helm lint` OK; `kubectl apply --dry-run=server -n chatbot` OK for all 6 objects; the rendered bot.json passes `clef-bot --check`. Blocked on: Kei runtime token, OpenBao **sealed** (`vault status` → Sealed true) + KV `secret/apps/clef-moderator` + k8s auth role `clef-moderator`, test-guild ids |
 
+## PRs
+
+- Deployment: https://github.com/Soypete/iam_pedro/pull/119 (draft, branch `feat/clef-moderator`)
+- Tutorial Chapter 9: https://github.com/Soypete/soypete-agent-tutorials/pull/120 (draft, branch `clef/ch09-letting-it-act`, worktree `~/Code/pedro-repos/soypete-agent-tutorials-ch09`). Copy the solution from `clef-moderator/` again whenever the code changes.
+
+## Waiting on the owner (2026-12-14)
+
+1. `kei login` (the admin session returns 401) and which workspace → unblocks Gate C, then D's authorize-allow, E(2) and F.
+2. 1Password is not signed in (`op whoami` → not signed in); OpenBao at `100.81.89.62:8200` is **sealed**. Unseal is the owner's call → unblocks secrets for E(2)/F.
+3. Test-guild ids, a tester bot/user token, and the posting script (not on this MacBook) → unblocks E(2).
+
 ## Resolved paths (2026-12-14, iteration 1)
 
 | Thing | Resolved to | How checked |
@@ -95,4 +106,5 @@ CoreDNS has no `ts.net` forwarder (`kube-system/coredns` Corefile; no `coredns-c
 ## Iteration log
 
 - **It 1 (2026-12-14):** resolved hosts, worktree + baseline import, D1/D2. Next: finish D3 from the Kei research, then Gate B action layer.
+- **It 1 cont. (2):** container image built (kei-proxy 0.16.2), E(1) green, chart rendered + server dry-run, Chapter 9 written, PRs #119 / #120 opened as drafts. Blocked on the owner items above.
 - **It 1 cont.:** D3/D4/D8 from the Kei research; Gate A green. Gate B action layer built and green. Next: Gate C (Kei service principal, group, policy; needs `kei` login) and Gate E(1) (fake gateway).
