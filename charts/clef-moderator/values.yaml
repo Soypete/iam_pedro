@@ -1,0 +1,72 @@
+# clef-moderator: its own release in the chatbot namespace (decision D2).
+#   helm upgrade --install clef-moderator charts/clef-moderator -n chatbot -f <env values>
+# No secrets in this file. Tokens come from OpenBao injection or an existing Secret.
+
+image:
+  # Zot on blue1. Pods reach it by the node's registry config, not MagicDNS.
+  repository: 100.81.89.62:5000/clef-moderator
+  tag: ""          # set per deploy (git sha)
+  pullPolicy: IfNotPresent
+
+# Discord ids. Start with the TEST guild (Gate F); prod ids come at Gate G.
+discord:
+  guildId: ""
+  reviewChannelId: ""
+  ownerUserId: ""
+  # channel id -> topic
+  watchChannels: {}
+  # channel id -> YYYY-MM-DD the disclosure was posted
+  disclosures: {}
+
+actions:
+  enabled: true
+  rulesUrl: ""     # https:// link to the server rules, required when enabled
+
+scoring:
+  intervalS: 600
+  maxJobsPerWindow: 200
+
+retentionDays: 30
+healthPort: 6060
+
+clef:
+  # Pods can't resolve *.ts.net (CoreDNS has no tailnet forwarder), so Clef is
+  # reached through a Tailscale operator egress Service (see pedroEgress).
+  baseUrl: "http://pedrogpt-egress.chatbot.svc.cluster.local:8000"
+
+# Tailscale operator egress Service for pedrogpt (MagicDNS name, not an IP).
+pedroEgress:
+  enabled: true
+  name: pedrogpt-egress
+  tailnetFqdn: pedrogpt.tail6fbc5.ts.net
+  port: 8000
+
+kei:
+  controlPlaneUrl: "https://app.haikeilabs.com"
+  principal: clef-moderator
+  proxyVersionNote: "pinned in clef-moderator/deploy/kei-proxy.version"
+
+secrets:
+  # Option 1 (preferred): OpenBao agent injection. The KV entry must hold
+  # discord_bot_token and kei_runtime_token.
+  openbaoInjection: true
+  openbaoRole: clef-moderator
+  openbaoPath: secret/apps/clef-moderator
+  # Option 2: an existing Kubernetes Secret with DISCORD_BOT_TOKEN and KEI_RUNTIME_TOKEN.
+  existingSecret: ""
+
+persistence:
+  size: 1Gi
+  storageClass: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 192Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

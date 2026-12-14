@@ -1,0 +1,103 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clef-moderator
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "clef.labels" . | nindent 4 }}
+spec:
+  replicas: 1          # one gateway session; never scale above 1
+  strategy:
+    type: Recreate     # RWO SQLite volume, and no two bots acting at once
+  selector:
+    matchLabels: {{- include "clef.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "clef.selector" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.healthPort | quote }}
+        prometheus.io/path: /metrics
+        {{- if .Values.secrets.openbaoInjection }}
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: {{ .Values.secrets.openbaoRole | quote }}
+        vault.hashicorp.com/agent-inject-secret-clef: {{ .Values.secrets.openbaoPath | quote }}
+        vault.hashicorp.com/agent-inject-template-clef: |
+          {{`{{- with secret "`}}{{ .Values.secrets.openbaoPath }}{{`" -}}`}}
+          {{`export DISCORD_BOT_TOKEN="{{ .Data.data.discord_bot_token }}"`}}
+          {{`export KEI_RUNTIME_TOKEN="{{ .Data.data.kei_runtime_token }}"`}}
+          {{`{{- end }}`}}
+        {{- end }}
+    spec:
+      serviceAccountName: clef-moderator
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: clef-moderator
+          image: "{{ .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if .Values.secrets.openbaoInjection }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - ". /vault/secrets/clef && exec /usr/local/bin/clef-entrypoint clef-bot --config /config/bot.json"
+          {{- end }}
+          env:
+            - name: KEI_PROXY_SERVE
+              value: "true"
+            - name: KEI_RUNTIME_CONTROL_PLANE_URL
+              value: {{ .Values.kei.controlPlaneUrl | quote }}
+            - name: KEI_PROXY_LISTEN_ADDR
+              value: "127.0.0.1:8085"
+            - name: CLEF_KEI_PRINCIPAL
+              value: {{ .Values.kei.principal | quote }}
+            - name: CLEF_BASE_URL
+              value: {{ .Values.clef.baseUrl | quote }}
+          {{- if .Values.secrets.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.secrets.existingSecret }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.healthPort }}
+          startupProbe:
+            httpGet: {path: /livez, port: http}
+            periodSeconds: 5
+            failureThreshold: 36       # kei-proxy readiness (60 s) + Discord login
+          livenessProbe:
+            httpGet: {path: /livez, port: http}
+            periodSeconds: 30
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: kei-socket, mountPath: /run/kei-proxy}
+            - {name: tmp, mountPath: /tmp}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: clef-moderator-data}
+        - name: config
+          configMap: {name: clef-moderator-config}
+        - name: kei-socket
+          emptyDir: {medium: Memory}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

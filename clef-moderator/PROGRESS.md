@@ -13,7 +13,7 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 | C Kei pieces | **blocked: owner** | `kei` 0.7.1 → `workspaces list returned 401`: the admin session expired. Needs `kei login` (browser approval by an org owner/admin). Then: `kei service-principals create --name clef-moderator`, group + `kei policy create --allow tool:discord.timeout_member` / `tool:discord.post_warning`, `bind`, and a deny proof |
 | D OpenShell local | started | Production image `deploy/Containerfile` built (podman connection `pedro`, amd64): `kei-proxy 0.16.2`; `clef-bot --check` shows `actions: ON`, `health/metrics port: 6060`; `clef-disclosure` renders the actions text. OpenShell sandbox run pending (the authorize allow needs an installation → Gate C login) |
 | E Gateway/API tests | (1) **green**, (2) not started | (1) `tests/test_e2e_actions.py`: fake gateway messages → recorded Clef → cards → fake Kei → fake Discord REST → Undo click. 3 passed; full suite 419 passed, 1 skipped. (2) live test guild: needs Gate C (Kei permits) + test-guild tokens |
-| F Deploy (test guild) | not started | needs Kei runtime token |
+| F Deploy (test guild) | prepared | Chart `charts/clef-moderator` (its own release, D2): Deployment (1 replica, Recreate, non-root, read-only rootfs), Service :6060, PVC, ConfigMap bot.json, Tailscale egress Service `pedrogpt-egress` → `pedrogpt.tail6fbc5.ts.net`. `helm lint` OK; `kubectl apply --dry-run=server -n chatbot` OK for all 6 objects; the rendered bot.json passes `clef-bot --check`. Blocked on: Kei runtime token, OpenBao **sealed** (`vault status` → Sealed true) + KV `secret/apps/clef-moderator` + k8s auth role `clef-moderator`, test-guild ids |
 
 ## Resolved paths (2026-12-14, iteration 1)
 
