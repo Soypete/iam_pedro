@@ -82,6 +82,34 @@ MIGRATIONS: tuple[str, ...] = (
         jobs_expired        INTEGER NOT NULL
     );
     """,
+    # 5 (deployment): every action the bot tried, Kei's answer, and its undo. Ids only.
+    """
+    CREATE TABLE actions (
+        action_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        flag_id        INTEGER NOT NULL,
+        kind           TEXT    NOT NULL CHECK (kind IN
+                           ('warn', 'timeout', 'clear_timeout', 'retract_warning')),
+        category       TEXT    NOT NULL,
+        guild_id       INTEGER NOT NULL,
+        channel_id     INTEGER NOT NULL,
+        message_id     INTEGER NOT NULL,
+        user_id        INTEGER NOT NULL,
+        duration_s     INTEGER NOT NULL CHECK (duration_s BETWEEN 0 AND 86400),
+        reason         TEXT    NOT NULL,
+        outcome        TEXT    NOT NULL CHECK (outcome IN ('done', 'denied', 'refused', 'failed')),
+        kei_span_id    TEXT,
+        kei_session_id TEXT,
+        kei_reason     TEXT,
+        kei_policy_id  TEXT,
+        reply_id       INTEGER,
+        undo_of        INTEGER REFERENCES actions(action_id),
+        undone_by      INTEGER REFERENCES actions(action_id),
+        actor_id       INTEGER,
+        at             TEXT    NOT NULL
+    );
+    CREATE UNIQUE INDEX actions_one_auto_per_flag ON actions(flag_id) WHERE undo_of IS NULL;
+    CREATE INDEX actions_by_user ON actions(user_id, kind, at);
+    """,
 )
 
 

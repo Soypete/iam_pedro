@@ -27,18 +27,18 @@ def test_intents_are_exactly_guilds_guild_messages_and_message_content() -> None
     assert not intents.dm_messages
 
 
-def test_invite_permissions_can_read_and_post_but_never_act() -> None:
+def test_invite_permissions_can_time_out_but_never_ban_kick_or_delete() -> None:
     p = INVITE_PERMISSIONS
     assert p.view_channel
     assert p.read_message_history
     assert p.send_messages
     assert p.embed_links
+    assert p.moderate_members  # deployment: capped timeouts, each authorized by Kei
     for power in (
         "administrator",
         "manage_messages",
         "kick_members",
         "ban_members",
-        "moderate_members",
         "manage_channels",
         "manage_guild",
         "manage_roles",

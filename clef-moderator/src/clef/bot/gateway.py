@@ -14,12 +14,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 import discord
+from aiohttp import web
 
+from ..actions.model import ActionKind
+from ..actions.runner import ActionRunner
+from ..actions.store import LoggedAction
+from ..ops.health import BotState, build_app, serve
 from ..policy import SELF_HARM, SELF_HARM_RESOURCES, Band, Decision, Flag, Route
-from ..review.cards import PHRASE_SOURCE, build_card
+from ..review.cards import PHRASE_SOURCE, ActionNote, Card, build_card
 from ..review.model import NewFlag
 from ..review.service import ReviewService
-from ..safety.never import NeverAutomateError, permission_violations
+from ..safety.never import NeverAutomateError, missing_permissions, permission_violations
 from ..safety.outbox import ReviewOutbox
 from ..safety.phrases import SelfHarmPhrases
 from ..scoring.purge import purge
@@ -27,7 +32,7 @@ from ..scoring.queue import SqliteQueue
 from ..scoring.scorer import Scorer, WindowReport
 from .config import BotConfig
 from .intake import IncomingMessage, Intake
-from .review_ui import FlagButton
+from .review_ui import FlagButton, UndoButton
 
 log = logging.getLogger("clef.bot.gateway")
 
@@ -46,8 +51,24 @@ INVITE_PERMISSIONS = discord.Permissions(
     read_message_history=True,
     send_messages=True,  # the review channel only (chapter 4)
     embed_links=True,  # flag cards are embeds (chapter 4)
+    moderate_members=True,  # capped timeouts only, each authorized by Kei (deployment)
 )
-"""No Manage Messages, Kick, Ban or Moderate Members: the bot can't act, by design."""
+"""No Manage Messages, Kick or Ban: the only sanction the bot can apply is a timeout."""
+
+
+def action_note(logged: LoggedAction) -> ActionNote:
+    """One line for the card: what was tried, the outcome, and Kei's span id."""
+    what = logged.kind.value
+    if logged.kind is ActionKind.TIMEOUT:
+        hours = logged.duration_s / 3600
+        what = f"timeout {hours:g} h"
+    acted = logged.outcome == "done"
+    span = f"Kei span {logged.kei_span_id}" if logged.kei_span_id else "Kei not asked"
+    text = f"{what}: {logged.outcome} ({logged.kei_reason or '-'}; {span})"
+    if logged.undone_by is not None:
+        text += f"; undone (action {logged.undone_by})"
+    undoable = acted and logged.undone_by is None
+    return ActionNote(logged.action_id, text, acted, undoable)
 
 
 def invite_url(application_id: int) -> str:
@@ -133,6 +154,7 @@ class ModeratorBot(discord.Client):
         *,
         scorer: Scorer | None = None,
         phrases: SelfHarmPhrases | None = None,
+        actions: ActionRunner | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         super().__init__(intents=make_intents(), allowed_mentions=discord.AllowedMentions.none())
@@ -141,18 +163,38 @@ class ModeratorBot(discord.Client):
         self.review = review
         self.scorer = scorer
         self.phrases = phrases
+        self.actions = actions
         self._clock = clock
+        self.gateway_connected = False
+        self.last_window_at: datetime | None = None
+        self.score_errors_total = 0
+        self._health: web.AppRunner | None = None
         self._last_purge: datetime | None = None
         self._loop_task: asyncio.Task[None] | None = None
 
     async def setup_hook(self) -> None:
         # Buttons on cards posted before a restart keep working from here on.
-        self.add_dynamic_items(FlagButton)
+        self.add_dynamic_items(FlagButton, UndoButton)
+        if self.config.health_port:
+            app = build_app(self.state, self.review.store.conn)
+            self._health = await serve(app, self.config.health_port)
+            log.info("health and metrics on port %s", self.config.health_port)
+        if self.actions is not None:
+            try:
+                await self.actions.register_tools()
+                log.info("registered the Discord action tools with Kei")
+            except Exception as err:  # fail closed: Kei denies unregistered tools anyway
+                log.error("could not register tools with Kei; actions will be denied: %s", err)
         self._loop_task = asyncio.create_task(self._background())
+
+    def state(self) -> BotState:
+        return BotState(self.gateway_connected, self.last_window_at, self.score_errors_total)
 
     async def close(self) -> None:
         if self._loop_task is not None:
             self._loop_task.cancel()
+        if self._health is not None:
+            await self._health.cleanup()
         await super().close()
 
     async def _background(self) -> None:
@@ -170,6 +212,9 @@ class ModeratorBot(discord.Client):
         """One round: score if this is a window, purge daily, post new cards, remind."""
         report = await self.scorer.run_window() if self.scorer is not None else None
         now = self._clock()
+        if report is not None and report.ran:
+            self.last_window_at = now
+            self.score_errors_total += report.failed
         if self._last_purge is None or now - self._last_purge >= timedelta(days=1):
             result = purge(
                 self.review.store.conn, now=now, retention_days=self.config.retention_days
@@ -194,7 +239,18 @@ class ModeratorBot(discord.Client):
                 continue
             for name in permission_violations(channel.permissions_for(guild.me)):
                 problems.append(f"{name} in channel {channel_id}")
+        if self.actions is not None:
+            problems.extend(
+                f"missing {name} (server-wide; needed for actions)"
+                for name in missing_permissions(guild.me.guild_permissions)
+            )
         return problems
+
+    async def on_disconnect(self) -> None:
+        self.gateway_connected = False
+
+    async def on_resumed(self) -> None:
+        self.gateway_connected = True
 
     async def on_ready(self) -> None:
         problems = self.permission_problems(self.get_guild(self.config.guild_id))
@@ -203,6 +259,7 @@ class ModeratorBot(discord.Client):
             log.critical("stopping: the bot holds forbidden permissions: %s", "; ".join(problems))
             await self.close()
             return
+        self.gateway_connected = True
         log.info(
             "connected as bot user %s; watching %d channel(s) in server %s",
             self.user.id if self.user else "?",
@@ -262,13 +319,29 @@ class ModeratorBot(discord.Client):
         outbox = self._outbox(channel)
         posted = 0
         for flag in self.review.store.unposted():
-            card_id = await outbox.send_card(build_card(flag, self.config.owner_user_id))
+            note = None
+            if self.actions is not None:
+                # Act first (once per flag, logged), so the card can say what happened.
+                logged = await self.actions.for_flag(flag)
+                note = action_note(logged) if logged is not None else None
+            card_id = await outbox.send_card(build_card(flag, self.config.owner_user_id, note))
             self.review.store.set_card_message(flag.flag_id, card_id, at=self._clock())
             log.info(
                 "posted flag %s (route %s) as card %s", flag.flag_id, flag.route.value, card_id
             )
             posted += 1
         return posted
+
+    async def undo_action(self, action_id: int, actor_id: int) -> tuple[bool, str, Card | None]:
+        """The Undo button: reverse one action, then rebuild its card."""
+        if self.actions is None:
+            return False, "Actions are not set up.", None
+        done, message = await self.actions.executor.undo(action_id, actor_id)
+        original = self.actions.executor.log.get(action_id)
+        flag = self.review.store.get(original.flag_id) if original is not None else None
+        if flag is None or original is None:
+            return done, message, None
+        return done, message, build_card(flag, self.config.owner_user_id, action_note(original))
 
     async def send_reminders(
         self, channel: discord.abc.Messageable, *, now: datetime | None = None

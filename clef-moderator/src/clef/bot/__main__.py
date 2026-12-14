@@ -17,11 +17,18 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sqlite3
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..actions.discord_rest import DiscordRest
+from ..actions.executor import ActionExecutor
+from ..actions.kei import KeiProxyAuthorizer
+from ..actions.policy import ActionPolicyError, load_action_policy
+from ..actions.runner import ActionRunner
+from ..actions.store import ActionLog, prior_likely_flags
 from ..client import load_questions
 from ..db import connect
 from ..http import ClefClient, ClefConfigError
@@ -64,6 +71,13 @@ def _summary(config: BotConfig) -> str:
         f"scoring: every {config.scoring.interval_s} s, "
         f"up to {config.scoring.max_jobs_per_window} per window",
         f"invite permissions: {INVITE_PERMISSIONS.value}",
+        (
+            f"actions: ON (warn/timeout via Kei; policy {config.actions.policy}; "
+            f"rules {config.actions.rules_url})"
+            if config.actions.enabled
+            else "actions: off (cards only)"
+        ),
+        f"health/metrics port: {config.health_port or 'off'}",
         "watched channels:",
     ]
     for cid, topic in config.watch_channels.items():
@@ -120,6 +134,28 @@ def build_scorer(config: BotConfig, queue: SqliteQueue, store: ReviewStore) -> S
     )
 
 
+def attach_actions(bot: ModeratorBot, config: BotConfig, conn: sqlite3.Connection) -> None:
+    """Give the bot its governed actions (only when ``actions.enabled`` is true)."""
+
+    def clock() -> datetime:
+        return datetime.now(UTC)
+
+    policy = load_action_policy(ROOT / config.actions.policy)
+    authorizer = KeiProxyAuthorizer(os.environ)
+    executor = ActionExecutor(
+        ActionLog(conn),
+        authorizer,
+        DiscordRest(bot.http, clock),
+        owner_user_id=config.owner_user_id,
+        rules_url=config.actions.rules_url,
+        warn_min_interval_s=policy.warn_min_interval_s,
+        clock=clock,
+    )
+    bot.actions = ActionRunner(
+        policy, executor, prior_likely_flags(conn), clock, register=authorizer.register_tools
+    )
+
+
 def _setup_logging(token: BotToken) -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
@@ -155,6 +191,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ConfigError, OSError) as err:
         print(f"clef-bot: {err}", file=sys.stderr)
         return 2
+    if config.actions.enabled:
+        try:
+            load_action_policy(ROOT / config.actions.policy)
+        except (ActionPolicyError, OSError) as err:
+            print(f"clef-bot: {err}", file=sys.stderr)
+            return 2
     if args.check:
         print(_summary(config))
         return 0
@@ -179,6 +221,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         scorer=scorer,
         phrases=load_phrases(SELF_HARM_PHRASES),
     )
+    if config.actions.enabled:
+        attach_actions(bot, config, conn)
     # log_handler=None: discord.py must not install its own handler; ours redacts.
     bot.run(token.reveal(), log_handler=None)
     return 0

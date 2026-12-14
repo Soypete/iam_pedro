@@ -54,7 +54,8 @@ def test_invite_url_is_built_offline_with_the_narrow_permissions(
     url = capsys.readouterr().out.strip()
     assert url.startswith("https://discord.com/oauth2/authorize?client_id=123456789012345678")
     assert "scope=bot" in url
-    assert "permissions=84992" in url  # view, send, embed links, read history
+    # view, send, embed links, read history, and (deployment) moderate members for timeouts
+    assert "permissions=1099511712768" in url
 
 
 def test_there_is_no_token_flag() -> None:

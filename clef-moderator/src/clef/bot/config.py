@@ -86,6 +86,15 @@ class SafetyConfig:
 
 
 @dataclass(frozen=True)
+class ActionsConfig:
+    enabled: bool = False
+    """Off by default: with it off the bot only posts cards, as in the tutorial."""
+    policy: Path = Path("policy/actions.v1.json")
+    rules_url: str = ""
+    """Linked from every warning. Required when actions are enabled."""
+
+
+@dataclass(frozen=True)
 class BotConfig:
     guild_id: int
     watch_channels: Mapping[int, str]
@@ -103,6 +112,9 @@ class BotConfig:
     safety: SafetyConfig = SafetyConfig()
     disclosures: Mapping[int, date] = field(default_factory=dict)
     """Watched channel id -> the date the server rules started telling people about the bot."""
+    actions: ActionsConfig = ActionsConfig()
+    health_port: int = 0
+    """Serve /healthz and /metrics on this port; 0 turns the endpoint off."""
 
 
 _REQUIRED = {"version", "guild_id", "watch_channels", "review_channel_id", "owner_user_id"}
@@ -115,6 +127,8 @@ _OPTIONAL = {
     "scoring",
     "safety",
     "disclosures",
+    "actions",
+    "health_port",
 }
 
 
@@ -222,6 +236,30 @@ def parse_disclosures(raw: object, watched: Mapping[int, str]) -> dict[int, date
     return out
 
 
+def parse_actions(raw: object) -> ActionsConfig:
+    fields = {"enabled", "policy", "rules_url"}
+    if not isinstance(raw, dict) or not set(raw) <= fields or "enabled" not in raw:
+        raise ConfigError(f"actions: expected {sorted(fields)} (enabled required)")
+    enabled = raw["enabled"]
+    if not isinstance(enabled, bool):
+        raise ConfigError("actions.enabled: expected true or false")
+    policy = raw.get("policy", "policy/actions.v1.json")
+    if not isinstance(policy, str) or not policy.endswith(".json"):
+        raise ConfigError("actions.policy: expected a path to a .json file")
+    rules_url = raw.get("rules_url", "")
+    if not isinstance(rules_url, str) or (rules_url and not rules_url.startswith("https://")):
+        raise ConfigError("actions.rules_url: expected an https:// link to the server rules")
+    if enabled and not rules_url:
+        raise ConfigError("actions.rules_url: required when actions are enabled")
+    return ActionsConfig(enabled, Path(policy), rules_url)
+
+
+def parse_port(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 65535:
+        raise ConfigError("health_port: expected 0 (off) or a port number")
+    return value
+
+
 def load_config(path: Path) -> BotConfig:
     doc = read_config_doc(path, _REQUIRED, _OPTIONAL)
     channels = parse_watch_channels(doc["watch_channels"])
@@ -240,4 +278,6 @@ def load_config(path: Path) -> BotConfig:
         scoring=parse_scoring(doc["scoring"]) if "scoring" in doc else ScoringConfig(),
         safety=parse_safety(doc["safety"]) if "safety" in doc else SafetyConfig(),
         disclosures=parse_disclosures(doc.get("disclosures", {}), channels),
+        actions=parse_actions(doc["actions"]) if "actions" in doc else ActionsConfig(),
+        health_port=parse_port(doc.get("health_port", 0)),
     )

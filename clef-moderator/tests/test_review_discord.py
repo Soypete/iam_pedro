@@ -13,7 +13,7 @@ import discord
 from clef.bot.config import BotConfig, load_config
 from clef.bot.gateway import ModeratorBot
 from clef.bot.intake import Intake, MemoryQueue
-from clef.bot.review_ui import FlagButton, mentions_for, to_embed, to_view
+from clef.bot.review_ui import FlagButton, UndoButton, mentions_for, to_embed, to_view
 from clef.review.cards import build_card
 from clef.review.model import Action, Outcome
 from clef.review.service import ReviewService
@@ -99,7 +99,7 @@ def test_setup_hook_registers_the_persistent_button(tmp_path: Path) -> None:
         registered: list[object] = []
         bot.add_dynamic_items = lambda *items: registered.extend(items)  # type: ignore[method-assign]
         await bot.setup_hook()
-        assert registered == [FlagButton]
+        assert registered == [FlagButton, UndoButton]
         await bot.close()
 
     asyncio.run(scenario())

@@ -18,9 +18,29 @@ COLOUR_SELF_HARM = 0x8E44AD
 COLOUR_LIKELY = 0xE67E22
 COLOUR_NEEDS_HUMAN = 0xF1C40F
 COLOUR_DECIDED = 0x95A5A6
-FOOTER = (
-    "No action has been taken. A person decides; the bot never deletes, times out, kicks or bans."
+FOOTER = "No action has been taken. A person decides; the bot never deletes, kicks or bans."
+FOOTER_ACTED = (
+    "The bot acted (Kei-authorized, temporary). Undo reverses it. It never deletes, kicks or bans."
 )
+UNDO_TEMPLATE = r"act:undo:(?P<action_id>[1-9][0-9]{0,17})\Z"
+
+
+def undo_custom_id(action_id: int) -> str:
+    return f"act:undo:{action_id}"
+
+
+@dataclass(frozen=True)
+class ActionNote:
+    """What the bot did (or declined to do) for a flag, as the card shows it."""
+
+    action_id: int
+    text: str
+    """One line, ids only, e.g. "timeout 1 h: done (Kei span ...)"."""
+    acted: bool
+    """True if something actually changed in Discord."""
+    undoable: bool
+
+
 RESOURCES_FIELD = "Resources for you (do not auto-send)"
 
 _STYLE = {
@@ -95,7 +115,7 @@ def _colour(flag: StoredFlag) -> int:
     return COLOUR_LIKELY if flag.flags[0].band is Band.LIKELY else COLOUR_NEEDS_HUMAN
 
 
-def build_card(flag: StoredFlag, owner_user_id: int) -> Card:
+def build_card(flag: StoredFlag, owner_user_id: int, note: ActionNote | None = None) -> Card:
     self_harm = flag.route is Route.OWNER_PING
     description = (
         quote_untrusted(flag.text)
@@ -112,6 +132,8 @@ def build_card(flag: StoredFlag, owner_user_id: int) -> Card:
     ]
     if self_harm:
         fields.append((RESOURCES_FIELD, "\n".join(SELF_HARM_RESOURCES)))
+    if note is not None:
+        fields.append(("Action", note.text))
     title = _title(flag)
     buttons: tuple[Button, ...] = ()
     if flag.decision is not None:
@@ -123,6 +145,8 @@ def build_card(flag: StoredFlag, owner_user_id: int) -> Card:
             Button(action.label, custom_id(action, flag.flag_id), _STYLE[action])
             for action in flag.actions
         )
+    if note is not None and note.undoable:
+        buttons = (*buttons, Button("Undo", undo_custom_id(note.action_id), "primary"))
     ping = owner_user_id if self_harm and flag.decision is None else None
     content = (
         f"<@{owner_user_id}> possible self-harm flag. Please look first; "
@@ -137,6 +161,6 @@ def build_card(flag: StoredFlag, owner_user_id: int) -> Card:
         colour=_colour(flag),
         description=description,
         fields=tuple(fields),
-        footer=FOOTER,
+        footer=FOOTER_ACTED if note is not None and note.acted else FOOTER,
         buttons=buttons,
     )

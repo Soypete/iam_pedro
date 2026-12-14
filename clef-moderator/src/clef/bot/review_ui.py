@@ -14,7 +14,7 @@ from typing import Any
 
 import discord
 
-from ..review.cards import Card, build_card
+from ..review.cards import UNDO_TEMPLATE, Card, build_card
 from ..review.model import CUSTOM_ID_TEMPLATE, Action, Outcome
 from ..review.service import ReviewService
 
@@ -79,6 +79,55 @@ class FlagButton(
             await interaction.response.send_message(result.reply, ephemeral=True)
 
 
+class UndoButton(
+    discord.ui.DynamicItem[discord.ui.Button[discord.ui.View]],
+    template=UNDO_TEMPLATE,
+):
+    """Reverse the bot's action (clear a timeout, retract a warning). Owner only."""
+
+    def __init__(self, action_id: int, *, label: str = "Undo") -> None:
+        super().__init__(
+            discord.ui.Button(
+                label=label, style=discord.ButtonStyle.primary, custom_id=f"act:undo:{action_id}"
+            )
+        )
+        self.action_id = action_id
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction[Any],
+        item: discord.ui.Item[Any],
+        match: re.Match[str],
+        /,
+    ) -> UndoButton:
+        return cls(int(match["action_id"]))
+
+    async def callback(self, interaction: discord.Interaction[Any]) -> None:
+        undo = getattr(interaction.client, "undo_action", None)
+        owner = getattr(getattr(interaction.client, "config", None), "owner_user_id", None)
+        if undo is None:
+            await interaction.response.send_message("Actions are not set up.", ephemeral=True)
+            return
+        if interaction.user.id != owner:
+            await interaction.response.send_message(
+                "Only the owner can undo an action.", ephemeral=True
+            )
+            return
+        # Kei and Discord may take longer than Discord's 3 s reply window.
+        await interaction.response.defer()
+        done, message, card = await undo(self.action_id, interaction.user.id)
+        log.info(
+            "undo click action=%s actor=%s done=%s: %s",
+            self.action_id,
+            interaction.user.id,
+            done,
+            message,
+        )
+        if card is not None:
+            await interaction.edit_original_response(embed=to_embed(card), view=to_view(card))
+
+
 def to_embed(card: Card) -> discord.Embed:
     embed = discord.Embed(
         title=card.title, description=card.description, colour=discord.Colour(card.colour)
@@ -93,6 +142,10 @@ def to_view(card: Card) -> discord.ui.View:
     """A persistent view (no timeout). Needs a running event loop, like any View."""
     view = discord.ui.View(timeout=None)
     for button in card.buttons:
+        undo = re.fullmatch(UNDO_TEMPLATE, button.custom_id)
+        if undo is not None:
+            view.add_item(UndoButton(int(undo["action_id"]), label=button.label))
+            continue
         match = re.fullmatch(CUSTOM_ID_TEMPLATE, button.custom_id)
         if match is None:
             raise ValueError(f"bad custom_id {button.custom_id!r}")
