@@ -1,0 +1,47 @@
+name: clef-moderator
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ "clef-moderator/**", "charts/clef-moderator/**", ".github/workflows/clef-moderator.yml" ]
+  pull_request:
+    branches: [ main ]
+    paths: [ "clef-moderator/**", "charts/clef-moderator/**", ".github/workflows/clef-moderator.yml" ]
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clef-moderator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run --frozen ruff check .
+      - run: uv run --frozen ruff format --check .
+      - run: uv run --frozen mypy
+      - run: uv run --frozen pytest -q
+
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: lint and render with placeholder ids
+        run: |
+          cat > /tmp/ci-values.yaml <<'V'
+          image: {tag: ci}
+          discord:
+            guildId: "111111111111111111"
+            reviewChannelId: "333333333333333333"
+            ownerUserId: "444444444444444444"
+            watchChannels: {"222222222222222222": "ci"}
+          actions: {rulesUrl: "https://example.invalid/rules"}
+          V
+          helm lint charts/clef-moderator -f /tmp/ci-values.yaml
+          helm template clef-moderator charts/clef-moderator -n chatbot -f /tmp/ci-values.yaml > /dev/null
