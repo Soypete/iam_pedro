@@ -86,18 +86,25 @@ spec:
               valueFrom:
                 secretKeyRef:
                   key: twitchId
-                  name: pedro-secrets
+                  name: {{ include "pedro-bots.secretName" . }}
             - name: TWITCH_SECRET
               valueFrom:
                 secretKeyRef:
                   key: twitchSecret
-                  name: pedro-secrets
+                  name: {{ include "pedro-bots.secretName" . }}
             - name: TWITCH_TOKEN
               valueFrom:
                 secretKeyRef:
                   key: twitchToken
-                  name: pedro-secrets
+                  name: {{ include "pedro-bots.secretName" . }}
                   optional: true
+            {{- end }}
+            {{- range .Values.twitchBot.secretEnv }}
+            - name: {{ .name }}
+              valueFrom:
+                secretKeyRef:
+                  key: {{ .key }}
+                  name: {{ include "pedro-bots.secretName" $ }}
             {{- end }}
           volumeMounts:
             {{- if .Values.twitchBot.volumes }}
@@ -134,7 +141,7 @@ spec:
           resources:
             {{- toYaml .Values.twitchBot.embedSidecar.resources | nindent 12 }}
         {{- end }}
-      {{- with .Values.nodeSelector }}
+      {{- with (.Values.twitchBot.nodeSelector | default .Values.nodeSelector) }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
