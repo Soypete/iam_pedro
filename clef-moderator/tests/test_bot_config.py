@@ -200,3 +200,14 @@ def test_bad_scoring_settings_are_refused(tmp_path: Path, scoring: object) -> No
 def test_retention_must_be_at_least_one_day(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="retention_days"):
         load_config(_write(tmp_path, _example() | {"retention_days": 0}))
+
+
+def test_test_bot_authors_parses_snowflakes(tmp_path: Path) -> None:
+    doc = _example() | {"test_bot_authors": ["700000000000000001"]}
+    assert load_config(_write(tmp_path, doc)).test_bot_authors == frozenset({700000000000000001})
+
+
+@pytest.mark.parametrize("bad", ["700000000000000001", ["not-an-id"], {"a": 1}])
+def test_test_bot_authors_rejects_anything_but_a_list_of_ids(tmp_path: Path, bad: object) -> None:
+    with pytest.raises(ConfigError, match="test_bot_authors"):
+        load_config(_write(tmp_path, _example() | {"test_bot_authors": bad}))

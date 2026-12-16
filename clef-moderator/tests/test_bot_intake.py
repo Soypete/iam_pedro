@@ -97,3 +97,21 @@ def test_logs_hold_ids_but_never_message_text(caplog: pytest.LogCaptureFixture) 
         intake.handle(_msg(private_text, channel_id=OTHER_CHANNEL_ID, message_id=2))
     assert "900000000000000001" in caplog.text
     assert private_text not in caplog.text
+
+
+TESTER_BOT_ID = 700000000000000001
+
+
+def test_a_listed_tester_bot_is_scored_like_a_member_and_no_other_bot_is() -> None:
+    from dataclasses import replace
+
+    config = replace(load_config(BOT_EXAMPLE_CONFIG), test_bot_authors=frozenset({TESTER_BOT_ID}))
+    queue = MemoryQueue(max_size=10)
+    intake = Intake(config, queue)
+    assert intake.handle(_msg(author_id=TESTER_BOT_ID, author_is_bot=True)) is None
+    assert intake.handle(_msg(author_id=TESTER_BOT_ID + 1, author_is_bot=True)) is Skip.BOT_AUTHOR
+    assert len(queue.items()) == 1
+
+
+def test_test_bot_authors_is_empty_unless_configured() -> None:
+    assert load_config(BOT_EXAMPLE_CONFIG).test_bot_authors == frozenset()

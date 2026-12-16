@@ -17,6 +17,9 @@ discord:
   watchChannels: {}
   # channel id -> YYYY-MM-DD the disclosure was posted
   disclosures: {}
+  # TEST GUILD ONLY: tester bot ids whose messages are scored like a member's
+  # (live suite, Gate E(2)/F). Leave empty for the production guild.
+  testBotAuthors: []
 
 actions:
   enabled: true

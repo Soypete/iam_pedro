@@ -19,4 +19,7 @@ data:
         "scoring" (dict "interval_s" (int .Values.scoring.intervalS) "max_jobs_per_window" (int .Values.scoring.maxJobsPerWindow))
         "actions" (dict "enabled" .Values.actions.enabled "rules_url" .Values.actions.rulesUrl)
     }}
+    {{- with .Values.discord.testBotAuthors }}
+    {{- $_ := set $cfg "test_bot_authors" (toStrings .) }}
+    {{- end }}
     {{- $cfg | toPrettyJson | nindent 4 }}

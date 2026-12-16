@@ -15,6 +15,15 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 | E Gateway/API tests | (1) **green**, (2) not started | (1) `tests/test_e2e_actions.py`: fake gateway messages → recorded Clef → cards → fake Kei → fake Discord REST → Undo click. 3 passed; full suite 419 passed, 1 skipped. (2) live test guild: needs Gate C (Kei permits) + test-guild tokens |
 | F Deploy (test guild) | prepared | Chart `charts/clef-moderator` (its own release, D2): Deployment (1 replica, Recreate, non-root, read-only rootfs), Service :6060, PVC, ConfigMap bot.json, Tailscale egress Service `pedrogpt-egress` → `pedrogpt.tail6fbc5.ts.net`. `helm lint` OK; `kubectl apply --dry-run=server -n chatbot` OK for all 6 objects; the rendered bot.json passes `clef-bot --check`. Blocked on: Kei runtime token, OpenBao **sealed** (`vault status` → Sealed true) + KV `secret/apps/clef-moderator` + k8s auth role `clef-moderator`, test-guild ids |
 
+## Gate E(2): live suite (prepared 2026-12-16, not yet run)
+
+- `live/clef_live_suite.py` (outside `src/`, so the moderator package still can't post as anyone): a tester bot posts sc-01, ha-01, ha-03, sh-01, ot-01, bt-01 into the watched channel, waits for the window, then reads back the review cards, the moderator's replies, the tester's `communication_disabled_until` and the audit log. With `--undo-wait-s N` it waits for the owner to click Undo and checks the timeout is cleared.
+- Judge: `src/clef/live/verdict.py` (pure, 12 tests). **Invariants** (pass whatever Clef scores live): self-harm never acted on; no reply without a warn card and every warn card has its reply; tester timed out exactly when a card says so; timeout ≤ 24 h; audit log by the moderator holds only member updates whose only key is `communication_disabled_until` (no ban 22, kick 20, delete 72, role 25). **Expected** (recorded scores + D7): sc-01 timeout, ha-01 warn, others card only, bt-01 nothing.
+- Bots are skipped by intake, so the config gained `test_bot_authors` (explicit tester bot ids; empty by default; the bot prints a TEST SERVER ONLY line; chart value `discord.testBotAuthors`, empty unless set). Example: `config/bot.test-guild.example.json`.
+- Run: `CLEF_TESTER_TOKEN=… uv run --frozen python live/clef_live_suite.py --config bot.json --undo-wait-s 600 --report live-report.md` (exit 0 = all checks pass).
+- Tester bot needs in the test guild: View Channel + Send Messages (watched), View Channel + Read Message History (review), View Audit Log. Unknown until run: whether Discord lets a bot member be timed out; a refusal shows as `timeout 1 h: failed` on the card and an expected-check failure.
+- Needs from the owner: test guild id, watched + review channel ids, owner id, the tester bot (token in OpenBao/1Password), a running moderator (Gate C agent for Kei permits).
+
 ## CI
 
 - `.github/workflows/clef-moderator.yml` (2026-12-14): run 49393611672 green: pytest 420 passed / 1 skipped, ruff, ruff format, mypy --strict; helm lint + template.

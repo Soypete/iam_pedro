@@ -78,6 +78,11 @@ def _summary(config: BotConfig) -> str:
             else "actions: off (cards only)"
         ),
         f"health/metrics port: {config.health_port or 'off'}",
+    ]
+    if config.test_bot_authors:
+        ids = ", ".join(str(i) for i in sorted(config.test_bot_authors))
+        lines.append(f"TEST SERVER ONLY: scoring messages from bots {ids} (test_bot_authors)")
+    lines += [
         "watched channels:",
     ]
     for cid, topic in config.watch_channels.items():

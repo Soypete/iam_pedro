@@ -98,7 +98,7 @@ class Intake:
 
     def check(self, message: IncomingMessage) -> Skip | None:
         """The pre-filter alone: why this message would be skipped, or None."""
-        if message.author_is_bot:
+        if message.author_is_bot and message.author_id not in self._config.test_bot_authors:
             return Skip.BOT_AUTHOR
         if message.is_webhook:
             return Skip.WEBHOOK

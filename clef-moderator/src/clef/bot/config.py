@@ -115,6 +115,9 @@ class BotConfig:
     actions: ActionsConfig = ActionsConfig()
     health_port: int = 0
     """Serve /healthz and /metrics on this port; 0 turns the endpoint off."""
+    test_bot_authors: frozenset[int] = frozenset()
+    """TEST SERVER ONLY: bot user ids whose messages are scored like a member's, so a
+    tester bot can post the synthetic set (the live suite). Empty everywhere else."""
 
 
 _REQUIRED = {"version", "guild_id", "watch_channels", "review_channel_id", "owner_user_id"}
@@ -129,6 +132,7 @@ _OPTIONAL = {
     "disclosures",
     "actions",
     "health_port",
+    "test_bot_authors",
 }
 
 
@@ -260,6 +264,12 @@ def parse_port(value: object) -> int:
     return value
 
 
+def parse_test_bot_authors(raw: object) -> frozenset[int]:
+    if not isinstance(raw, list):
+        raise ConfigError("test_bot_authors: expected a list of bot user ids")
+    return frozenset(snowflake(v, "test_bot_authors") for v in raw)
+
+
 def load_config(path: Path) -> BotConfig:
     doc = read_config_doc(path, _REQUIRED, _OPTIONAL)
     channels = parse_watch_channels(doc["watch_channels"])
@@ -280,4 +290,5 @@ def load_config(path: Path) -> BotConfig:
         disclosures=parse_disclosures(doc.get("disclosures", {}), channels),
         actions=parse_actions(doc["actions"]) if "actions" in doc else ActionsConfig(),
         health_port=parse_port(doc.get("health_port", 0)),
+        test_bot_authors=parse_test_bot_authors(doc.get("test_bot_authors", [])),
     )
