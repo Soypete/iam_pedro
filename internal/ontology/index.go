@@ -2,24 +2,35 @@ package ontology
 
 import (
 	"context"
+	"errors"
 	"math"
-
-	"github.com/Soypete/twitch-llm-bot/faq"
 )
 
+// Embedder generates vector embeddings for text.
+type Embedder interface {
+	Generate(ctx context.Context, text string) ([]float32, error)
+	GenerateBatch(ctx context.Context, texts []string) ([][]float32, error)
+}
+
+// Index ranks search terms by the cosine similarity of their embeddings.
 type Index struct {
 	terms     []string
 	vectors   [][]float32
 	dimension int
-	embedder  *faq.EmbeddingService
+	embedder  Embedder
 }
 
-func NewIndex(embedder *faq.EmbeddingService) *Index {
+// NewIndex returns an Index that uses embedder to generate vectors.
+func NewIndex(embedder Embedder) (*Index, error) {
+	if embedder == nil {
+		return nil, errors.New("embedder cannot be nil")
+	}
 	return &Index{
 		embedder: embedder,
-	}
+	}, nil
 }
 
+// Build embeds terms and stores their vectors for searching.
 func (i *Index) Build(ctx context.Context, terms []string) error {
 	if len(terms) == 0 {
 		return nil
@@ -37,7 +48,12 @@ func (i *Index) Build(ctx context.Context, terms []string) error {
 	return nil
 }
 
+// Search returns up to topK terms ranked by similarity to query.
 func (i *Index) Search(ctx context.Context, query string, topK int) ([]SearchResult, error) {
+	if topK < 0 {
+		topK = 0
+	}
+
 	queryVec, err := i.embedder.Generate(ctx, query)
 	if err != nil {
 		return nil, err
@@ -98,11 +114,13 @@ func cosineSimilarity(a, b []float32) float32 {
 	return float32(dotProduct / (math.Sqrt(normA) * math.Sqrt(normB)))
 }
 
+// SearchResult is a term ranked by its similarity to the query.
 type SearchResult struct {
 	Term  string
 	Score float64
 }
 
+// TermCount returns the number of terms in the index.
 func (i *Index) TermCount() int {
 	return len(i.terms)
 }

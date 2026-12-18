@@ -1,10 +1,11 @@
 // Package ontology provides SKOS thesaurus parsing and cosine-similarity
 // indexing for topic classification.
 //
-// It loads TTL (Turtle) files containing skos:Concept definitions with
-// prefLabel, altLabel, and definition. The loader builds an in-memory
-// index of all labels (including alternatives) for fast cosine-similarity
-// matching against chat messages.
+// The Loader parses TTL (Turtle) files containing skos:Concept definitions
+// and GetSearchTerms lists their labels (including alternatives).
+// Index.Build embeds those terms and Index.Search ranks them by cosine
+// similarity. Class.URI holds the prefixed name as written in the file,
+// such as sw:Go.
 //
 // The default ontology is the embedded twitch_topics.ttl (~25
 // programming/tech topics), loaded via LoadTwitchTopics.
@@ -129,17 +130,18 @@ func (l *Loader) extractLabel(line string) string {
 	return line[start+1 : start+1+end]
 }
 
+// extractURI returns the token right after rdfs:subClassOf, with any
+// trailing ";" or "." trimmed and surrounding "<" and ">" removed.
 func (l *Loader) extractURI(line string) string {
 	parts := strings.Fields(line)
-	for _, part := range parts {
-		part = strings.TrimSuffix(part, ";")
-		part = strings.TrimSuffix(part, ".")
-		if strings.HasPrefix(part, "sw:") || strings.HasPrefix(part, "schema:") {
-			return part
+	for i, part := range parts {
+		if part != "rdfs:subClassOf" || i+1 >= len(parts) {
+			continue
 		}
-	}
-	if len(parts) >= 3 {
-		return parts[2]
+		token := parts[i+1]
+		token = strings.TrimSuffix(token, ";")
+		token = strings.TrimSuffix(token, ".")
+		return strings.Trim(token, "<>")
 	}
 	return ""
 }

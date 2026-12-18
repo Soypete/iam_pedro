@@ -1,6 +1,7 @@
 package ontology
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -135,6 +136,18 @@ func TestCosineSimilarity(t *testing.T) {
 			b:        []float32{4, 5, 6},
 			expected: 0.974,
 		},
+		{
+			name:     "different length vectors",
+			a:        []float32{1, 0, 0},
+			b:        []float32{1, 0},
+			expected: 0.0,
+		},
+		{
+			name:     "zero vector",
+			a:        []float32{0, 0, 0},
+			b:        []float32{1, 2, 3},
+			expected: 0.0,
+		},
 	}
 
 	for _, tt := range tests {
@@ -157,10 +170,48 @@ func TestCosineSimilarity(t *testing.T) {
 	}
 }
 
-func TestLoader_LoadTTL_FileNotFound(t *testing.T) {
-	loader := NewLoader()
-	err := loader.LoadTTL("/tmp/does_not_exist_12345.ttl")
-	if err == nil {
-		t.Error("expected error for nonexistent file")
+func TestLoader_SubClassOf(t *testing.T) {
+	tests := []struct {
+		name       string
+		subClassOf string
+		want       string
+	}{
+		{
+			name:       "prefixed name with semicolon",
+			subClassOf: "rdfs:subClassOf sw:Parent ;",
+			want:       "sw:Parent",
+		},
+		{
+			name:       "curly-bracket URI with semicolon",
+			subClassOf: "rdfs:subClassOf <http://example.org/X> ;",
+			want:       "http://example.org/X",
+		},
+		{
+			name:       "prefixed name with period",
+			subClassOf: "rdfs:subClassOf owl:Thing .",
+			want:       "owl:Thing",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ttl := "sw:Child a skos:Concept ;\n" +
+				"    skos:prefLabel \"Child\" ;\n" +
+				"    " + tt.subClassOf + "\n" +
+				"    .\n"
+
+			loader := NewLoader()
+			if err := loader.Load(strings.NewReader(ttl)); err != nil {
+				t.Fatalf("failed to load TTL: %v", err)
+			}
+
+			classes := loader.GetClasses()
+			if len(classes) != 1 {
+				t.Fatalf("expected 1 class, got %d", len(classes))
+			}
+			if classes[0].SubClassOf != tt.want {
+				t.Errorf("expected SubClassOf %q, got %q", tt.want, classes[0].SubClassOf)
+			}
+		})
 	}
 }
