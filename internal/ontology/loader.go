@@ -4,8 +4,8 @@
 // The Loader parses TTL (Turtle) files containing skos:Concept definitions
 // and GetSearchTerms lists their labels (including alternatives).
 // Index.Build embeds those terms and Index.Search ranks them by cosine
-// similarity. Class.URI holds the prefixed name as written in the file,
-// such as sw:Go.
+// similarity. Class.URI is the prefixed name (sw:Go) or the IRI without
+// angle brackets.
 //
 // The default ontology is the embedded twitch_topics.ttl (~25
 // programming/tech topics), loaded via LoadTwitchTopics.
@@ -24,6 +24,7 @@ import (
 //go:embed twitch_topics.ttl
 var twitchTopicsTTL []byte
 
+// Class is a single skos:Concept or owl:Class entry from a TTL file.
 type Class struct {
 	URI        string
 	Label      string
@@ -32,6 +33,7 @@ type Class struct {
 	SubClassOf string
 }
 
+// Loader parses SKOS TTL into an index of classes keyed by URI.
 type Loader struct {
 	classes map[string]Class
 }
@@ -69,7 +71,7 @@ func (l *Loader) Load(r io.Reader) error {
 		if strings.Contains(line, "a skos:Concept") || strings.Contains(line, "a owl:Class") {
 			parts := strings.Fields(line)
 			if len(parts) >= 1 {
-				currentURI = strings.TrimSuffix(parts[0], " a")
+				currentURI = strings.Trim(strings.TrimSuffix(parts[0], " a"), "<>")
 				currentClass = Class{URI: currentURI}
 			}
 			continue

@@ -3,10 +3,12 @@ package ontology
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 )
 
-// Embedder generates vector embeddings for text.
+// Embedder generates vector embeddings for text. GenerateBatch returns
+// exactly one vector per text, in the same order.
 type Embedder interface {
 	Generate(ctx context.Context, text string) ([]float32, error)
 	GenerateBatch(ctx context.Context, texts []string) ([][]float32, error)
@@ -39,6 +41,9 @@ func (i *Index) Build(ctx context.Context, terms []string) error {
 	vectors, err := i.embedder.GenerateBatch(ctx, terms)
 	if err != nil {
 		return err
+	}
+	if len(vectors) != len(terms) {
+		return fmt.Errorf("embedder returned %d vectors for %d terms", len(vectors), len(terms))
 	}
 
 	i.terms = terms

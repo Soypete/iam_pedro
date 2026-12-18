@@ -182,7 +182,7 @@ func TestLoader_SubClassOf(t *testing.T) {
 			want:       "sw:Parent",
 		},
 		{
-			name:       "curly-bracket URI with semicolon",
+			name:       "angle-bracket IRI with semicolon",
 			subClassOf: "rdfs:subClassOf <http://example.org/X> ;",
 			want:       "http://example.org/X",
 		},
@@ -213,5 +213,32 @@ func TestLoader_SubClassOf(t *testing.T) {
 				t.Errorf("expected SubClassOf %q, got %q", tt.want, classes[0].SubClassOf)
 			}
 		})
+	}
+}
+
+func TestLoader_SubClassOfAngleBracketIRI(t *testing.T) {
+	ttl := "<http://example.org/P> a skos:Concept ;\n" +
+		"    skos:prefLabel \"Parent\" ;\n" +
+		"    .\n" +
+		"<http://example.org/C> a skos:Concept ;\n" +
+		"    skos:prefLabel \"Child\" ;\n" +
+		"    rdfs:subClassOf <http://example.org/P> ;\n" +
+		"    .\n"
+
+	loader := NewLoader()
+	if err := loader.Load(strings.NewReader(ttl)); err != nil {
+		t.Fatalf("failed to load TTL: %v", err)
+	}
+
+	parent := loader.GetClassByLabel("Parent")
+	if parent == nil {
+		t.Fatal("expected to find Parent class")
+	}
+	child := loader.GetClassByLabel("Child")
+	if child == nil {
+		t.Fatal("expected to find Child class")
+	}
+	if child.SubClassOf != parent.URI {
+		t.Errorf("expected child SubClassOf %q, got %q", parent.URI, child.SubClassOf)
 	}
 }

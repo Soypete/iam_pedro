@@ -50,9 +50,9 @@ func TestNewIndex_NilEmbedder(t *testing.T) {
 
 func TestIndex_SearchRanksClosestFirst(t *testing.T) {
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
-		"golang": {1, 0},
 		"python": {0, 1},
-		"rust":   {0, 0.5},
+		"rust":   {1, 1},
+		"golang": {1, 0},
 		"go":     {1, 0},
 	}}
 
@@ -60,7 +60,7 @@ func TestIndex_SearchRanksClosestFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := idx.Build(context.Background(), []string{"golang", "python", "rust"}); err != nil {
+	if err := idx.Build(context.Background(), []string{"python", "rust", "golang"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -71,8 +71,42 @@ func TestIndex_SearchRanksClosestFirst(t *testing.T) {
 	if len(results) != 3 {
 		t.Fatalf("expected 3 results, got %d", len(results))
 	}
-	if results[0].Term != "golang" {
-		t.Errorf("expected closest term golang first, got %q", results[0].Term)
+	wantOrder := []string{"golang", "rust", "python"}
+	for i, want := range wantOrder {
+		if results[i].Term != want {
+			t.Errorf("expected term %d to be %q, got %q", i, want, results[i].Term)
+		}
+	}
+
+	top1, err := idx.Search(context.Background(), "go", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(top1) != 1 {
+		t.Fatalf("expected 1 result for topK 1, got %d", len(top1))
+	}
+	if top1[0].Term != "golang" {
+		t.Errorf("expected topK 1 to return golang, got %q", top1[0].Term)
+	}
+}
+
+type shortEmbedder struct{}
+
+func (s *shortEmbedder) Generate(ctx context.Context, text string) ([]float32, error) {
+	return []float32{1, 0}, nil
+}
+
+func (s *shortEmbedder) GenerateBatch(ctx context.Context, texts []string) ([][]float32, error) {
+	return [][]float32{{1, 0}}, nil
+}
+
+func TestIndex_BuildVectorCountMismatch(t *testing.T) {
+	idx, err := NewIndex(&shortEmbedder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Build(context.Background(), []string{"a", "b"}); err == nil {
+		t.Fatal("expected error when embedder returns fewer vectors than terms")
 	}
 }
 
