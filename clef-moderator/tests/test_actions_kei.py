@@ -19,7 +19,7 @@ from clef.actions.kei import (
     KeiProxyAuthorizer,
     tool_manifest,
 )
-from clef.actions.model import MAX_TIMEOUT_S, ActionKind, PlannedAction
+from clef.actions.model import ActionKind, PlannedAction
 
 GUILD, CHANNEL, MEMBER = 111111111111111111, 222222222222222222, 555555555555555555
 TIMEOUT = PlannedAction(ActionKind.TIMEOUT, "scam", 7, GUILD, CHANNEL, 9, MEMBER, 3600)
@@ -124,7 +124,8 @@ def run[T](coro: Coroutine[Any, Any, T]) -> T:
 
 def test_the_manifest_registers_exactly_two_harness_write_tools() -> None:
     manifest = tool_manifest()
-    assert manifest["schema"] == "kei.tool-manifest/v3"
+    assert manifest["schema"] == "kei.tool-manifest/v4"
+    assert manifest["sync_mode"] == "merge"
     tools = {t["name"]: t for t in manifest["tools"]}
     assert set(tools) == {TOOL_TIMEOUT, TOOL_WARN}
     for tool in tools.values():
@@ -133,8 +134,7 @@ def test_the_manifest_registers_exactly_two_harness_write_tools() -> None:
             "harness_executor": {"executor": "clef-moderator", "registration": tool["name"]}
         }
         assert "required_capabilities" not in tool  # not allowed on a harness route
-    duration = tools[TOOL_TIMEOUT]["parameters"]["properties"]["duration_s"]
-    assert duration["maximum"] == MAX_TIMEOUT_S
+        assert "parameters" not in tool  # v4 refuses unknown fields
 
 
 def test_a_permit_opens_a_service_principal_session_and_sends_the_span(sock_dir: Path) -> None:
@@ -149,11 +149,7 @@ def test_a_permit_opens_a_service_principal_session_and_sends_the_span(sock_dir:
     assert auth_headers["X-Kei-Session"] == "ks_1"
     assert auth_body["tool"] == TOOL_TIMEOUT
     assert auth_body["resource"] == f"guilds/{GUILD}/members/{MEMBER}"
-    assert auth_body["tool_args"] == {
-        "guild_id": str(GUILD),
-        "user_id": str(MEMBER),
-        "duration_s": 3600,
-    }
+    assert "tool_args" not in auth_body  # Kei refuses them for harness_executor tools
     assert auth_body["span_id"] == result.span_id
 
 

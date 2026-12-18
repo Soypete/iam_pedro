@@ -10,7 +10,7 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 |---|---|---|
 | A Discovery | **green** | Resolved paths below; D1–D4, D8 recorded (D5–D7 defaults) |
 | B Offline green | **green** | 2026-12-14: `uv run --frozen pytest -q` → **416 passed, 1 skipped** (347 ch08 + 69 new); `ruff check` + `ruff format --check` clean; `mypy` (strict) → no issues in 103 files. See "Gate B evidence" |
-| C Kei pieces | **in progress** (blocked: agent) | Done 2026-12-14 in org `test haikei`, workspace `discord bots` (`7265dad8-…`): installation `clef-moderator` (discord, `cdca5ec5-e898-47fd-a4de-baa9dd136ac8`, pending); service principal `clef-moderator` (`a09681b8-944e-426b-befa-94b9de96047f`); group `clef-moderators` (`e94d71c3-…`) with the principal as its only member; permits `tool:discord.timeout_member` (`9acedf08-…`) and `tool:discord.post_warning` (`fdf06af1-…`), `--no-connector`. `kei policy test --as group:… tool:discord.ban_member` → deny. Missing: an **agent**: kei 0.8.1 (upgraded 2026-12-14) still has no agent create, and console creation needs the owner (no browser tools this session). (the CLI can't create one: `kei bot agents list` → null), then `service-principals bind`, `harness add --kind custom` + `harness sync --manifest deploy/tools.json`, and an SP-level allow/deny proof (`policy test --as sp:…` → 400 'not enabled in this organization and workspace' until bound). Was: | `kei` 0.7.1 → `workspaces list returned 401`: the admin session expired. Needs `kei login` (browser approval by an org owner/admin). Then: `kei service-principals create --name clef-moderator`, group + `kei policy create --allow tool:discord.timeout_member` / `tool:discord.post_warning`, `bind`, and a deny proof |
+| C Kei pieces | **green** | 2026-12-18, org `test haikei`, workspace `discord bots`: agent `89aeade6-…` created by issuing the runtime credential (`kei bot credential`; stored in OpenBao `secret/apps/clef-moderator`, key `kei_runtime_token`), installation `cdca5ec5-…` active/verified, service principal bound (`8c719b1e-…`). Live proof below |
 | D OpenShell local | started | Production image `deploy/Containerfile` built (podman connection `pedro`, amd64): `kei-proxy 0.16.2`; `clef-bot --check` shows `actions: ON`, `health/metrics port: 6060`; `clef-disclosure` renders the actions text. OpenShell sandbox run pending (the authorize allow needs an installation → Gate C login) |
 | E Gateway/API tests | (1) **green**, (2) not started | (1) `tests/test_e2e_actions.py`: fake gateway messages → recorded Clef → cards → fake Kei → fake Discord REST → Undo click. 3 passed; full suite 419 passed, 1 skipped. (2) live test guild: needs Gate C (Kei permits) + test-guild tokens |
 | F Deploy (test guild) | prepared | Chart `charts/clef-moderator` (its own release, D2): Deployment (1 replica, Recreate, non-root, read-only rootfs), Service :6060, PVC, ConfigMap bot.json, Tailscale egress Service `pedrogpt-egress` → `pedrogpt.tail6fbc5.ts.net`. `helm lint` OK; `kubectl apply --dry-run=server -n chatbot` OK for all 6 objects; the rendered bot.json passes `clef-bot --check`. Blocked on: Kei runtime token, OpenBao **sealed** (`vault status` → Sealed true) + KV `secret/apps/clef-moderator` + k8s auth role `clef-moderator`, test-guild ids |
@@ -24,6 +24,19 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 - Tester bot needs in the test guild: View Channel + Send Messages (watched), View Channel + Read Message History (review), View Audit Log. Unknown until run: whether Discord lets a bot member be timed out; a refusal shows as `timeout 1 h: failed` on the card and an expected-check failure.
 - Needs from the owner: test guild id, watched + review channel ids, owner id, the tester bot (token in OpenBao/1Password), a running moderator (Gate C agent for Kei permits).
 
+## Gate C evidence (2026-12-18)
+
+Built image (kei-proxy 0.16.2) against live Kei, as service principal `clef-moderator`, using the bot's own `KeiProxyAuthorizer`; no Discord token in the container:
+
+- `tools:register` -> added 2, removed 0 (then unchanged 2).
+- `timeout` -> permit (policy `9acedf08-…`); `warn` -> permit (policy `fdf06af1-…`).
+- `discord.ban_member`, `discord.kick_member` -> deny `tool_not_registered`.
+- Same answers from `kei policy test --as sp:…`, and the calls are in `kei audit query`. One authorize took 330 ms including the amd64 emulation.
+
+Bugs the live run found (the fake proxy accepted both):
+- Kei sunset `kei.tool-manifest/v3` on 2026-12-11. The manifest is now v4 with `sync_mode: merge`; v4 refuses `parameters`.
+- `/v1/authorize` refuses `tool_args` for `harness_executor` tools (HTTP 400), so every action would have failed closed. No longer sent.
+
 ## CI
 
 - `.github/workflows/clef-moderator.yml` (2026-12-14): run 49393611672 green: pytest 420 passed / 1 skipped, ruff, ruff format, mypy --strict; helm lint + template.
@@ -35,8 +48,8 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 
 ## Waiting on the owner (2026-12-14)
 
-1. `kei login` (the admin session returns 401) and which workspace → unblocks Gate C, then D's authorize-allow, E(2) and F.
-2. 1Password is not signed in (`op whoami` → not signed in); OpenBao at `100.81.89.62:8200` is **sealed**. Unseal is the owner's call → unblocks secrets for E(2)/F.
+1. ~~`kei login` and the workspace~~ done 2026-12-18 (Gate C green).
+2. OpenBao is unsealed (2026-12-18). Still missing in `secret/apps/clef-moderator`: `discord_bot_token`. 1Password is not signed in on this machine.
 3. Test-guild ids, a tester bot/user token, and the posting script (not on this MacBook) → unblocks E(2).
 
 ## Resolved paths (2026-12-14, iteration 1)

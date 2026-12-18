@@ -35,7 +35,7 @@ class NeverItem:
 
 NEVER_AUTOMATE: tuple[NeverItem, ...] = (
     NeverItem("delete a message", "no Manage Messages; source scan"),
-    NeverItem("time out a member longer than 24 hours", "MAX_TIMEOUT_S in code; Kei tool schema"),
+    NeverItem("time out a member longer than 24 hours", "MAX_TIMEOUT_S in code"),
     NeverItem("ban a member temporarily (ban + scheduled unban)", "no Ban Members; source scan"),
     NeverItem("kick a member", "no Kick Members; source scan"),
     NeverItem("ban a member", "no Ban Members; source scan"),

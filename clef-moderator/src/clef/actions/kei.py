@@ -3,7 +3,7 @@
 The bot acts as the Kei **service principal** ``clef-moderator`` (ADR-040/041):
 
 1. ``POST /v1/tools:register`` once at start-up: the two Discord tools, as
-   ``harness_executor`` write tools (``kei.tool-manifest/v3``, the shape
+   ``harness_executor`` write tools (``kei.tool-manifest/v4``, the shape
    haikeilabs-agentware's ``ToolSpec.to_wire`` produces);
 2. ``PUT /v1/session`` with ``service_principal_name``: a session for the principal
    (bearer ``KEI_RUNTIME_TOKEN``);
@@ -30,7 +30,7 @@ from typing import Any, Protocol
 
 import aiohttp
 
-from .model import MAX_TIMEOUT_S, ActionKind, PlannedAction
+from .model import ActionKind, PlannedAction
 
 log = logging.getLogger("clef.actions.kei")
 
@@ -43,7 +43,9 @@ EXECUTOR = "clef-moderator"
 SESSION_SCHEMA = "kei.session/v2"
 AUTHORIZE_REQUEST = "kei.authorize-request/v1"
 AUTHORIZE_RESPONSE = "kei.authorize-response/v1"
-MANIFEST_SCHEMA = "kei.tool-manifest/v3"
+MANIFEST_SCHEMA = "kei.tool-manifest/v4"
+# "replace" (Kei's default) would remove tools this installation registered elsewhere.
+SYNC_MODE = "merge"
 PERMIT = frozenset({"permit", "allow"})
 
 TOOL_TIMEOUT = "discord.timeout_member"
@@ -58,9 +60,13 @@ TOOL_FOR: dict[ActionKind, str] = {
 
 
 def tool_manifest() -> dict[str, Any]:
-    """The two tools Kei can grant. Nothing else is registered, so nothing else can permit."""
+    """The two tools Kei can grant. Nothing else is registered, so nothing else can permit.
 
-    def tool(name: str, description: str, parameters: dict[str, Any]) -> dict[str, Any]:
+    v4 refuses unknown fields, argument schemas (``parameters``) included: the
+    argument limits live in ``model.check_limits``.
+    """
+
+    def tool(name: str, description: str) -> dict[str, Any]:
         return {
             "name": name,
             "service": "discord",
@@ -68,40 +74,19 @@ def tool_manifest() -> dict[str, Any]:
             "operation_class": "write",
             "route": {"harness_executor": {"executor": EXECUTOR, "registration": name}},
             "description": description,
-            "parameters": parameters,
             "enabled": True,
         }
 
     return {
         "schema": MANIFEST_SCHEMA,
+        "sync_mode": SYNC_MODE,
         "tools": [
             tool(
                 TOOL_TIMEOUT,
                 "Set or clear a temporary Discord member timeout. Never a ban or kick.",
-                {
-                    "type": "object",
-                    "properties": {
-                        "guild_id": {"type": "string"},
-                        "user_id": {"type": "string"},
-                        "duration_s": {"type": "integer", "minimum": 0, "maximum": MAX_TIMEOUT_S},
-                    },
-                    "required": ["guild_id", "user_id", "duration_s"],
-                    "additionalProperties": False,
-                },
             ),
             tool(
-                TOOL_WARN,
-                "Reply to one message with a short moderation notice, or withdraw one.",
-                {
-                    "type": "object",
-                    "properties": {
-                        "channel_id": {"type": "string"},
-                        "message_id": {"type": "string"},
-                        "kind": {"type": "string", "enum": ["warn", "retract_warning"]},
-                    },
-                    "required": ["channel_id", "message_id", "kind"],
-                    "additionalProperties": False,
-                },
+                TOOL_WARN, "Reply to one message with a short moderation notice, or withdraw one."
             ),
         ],
     }
@@ -111,20 +96,6 @@ def resource_for(action: PlannedAction) -> str:
     if action.kind in (ActionKind.TIMEOUT, ActionKind.CLEAR_TIMEOUT):
         return f"guilds/{action.guild_id}/members/{action.user_id}"
     return f"channels/{action.channel_id}/messages"
-
-
-def tool_args_for(action: PlannedAction) -> dict[str, Any]:
-    if action.kind in (ActionKind.TIMEOUT, ActionKind.CLEAR_TIMEOUT):
-        return {
-            "guild_id": str(action.guild_id),
-            "user_id": str(action.user_id),
-            "duration_s": action.duration_s,
-        }
-    return {
-        "channel_id": str(action.channel_id),
-        "message_id": str(action.message_id),
-        "kind": action.kind.value,
-    }
 
 
 @dataclass(frozen=True)
@@ -201,7 +172,9 @@ class KeiProxyAuthorizer:
     async def register_tools(self) -> dict[str, Any]:
         status, body = await self._request("POST", "/v1/tools:register", tool_manifest())
         if status >= 300:
-            raise KeiError("register_failed", f"HTTP {status} {body.get('code', '')}")
+            error = body.get("error")
+            detail = error.get("message", "") if isinstance(error, dict) else body.get("code", "")
+            raise KeiError("register_failed", f"HTTP {status} {detail}")
         return body
 
     async def open_session(self) -> str:
@@ -228,6 +201,7 @@ class KeiProxyAuthorizer:
 
     async def _authorize(self, action: PlannedAction, span_id: str, retry: bool) -> AuthzResult:
         session_id = self._session_id or await self.open_session()
+        # No tool_args: Kei refuses them (HTTP 400) for harness_executor tools.
         request = {
             "schema": AUTHORIZE_REQUEST,
             "tool": TOOL_FOR[action.kind],
@@ -235,7 +209,6 @@ class KeiProxyAuthorizer:
             "resource": resource_for(action),
             "span_id": span_id,
             "framework": "clef-moderator",
-            "tool_args": tool_args_for(action),
         }
         status, body = await self._request("POST", "/v1/authorize", request, session_id)
         reason = str(body.get("reason_code") or body.get("code") or "")
