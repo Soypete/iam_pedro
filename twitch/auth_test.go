@@ -324,6 +324,66 @@ func TestParseAuthCode(t *testing.T) {
 			t.Error("expected the pending sign-in to be cleared after a failed exchange")
 		}
 	})
+
+	t.Run("cancel callback leaves the sign-in pending for a retry", func(t *testing.T) {
+		tokenServer, calls := newCountingTokenServer(t, http.StatusOK)
+		defer tokenServer.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(tokenServer.URL)}
+
+		authURL, err := irc.SignInLink()
+		if err != nil {
+			t.Fatalf("SignInLink: %v", err)
+		}
+		state := stateFromURL(t, authURL)
+
+		irc.authMu.RLock()
+		pending := irc.pendingSignin
+		irc.authMu.RUnlock()
+		if pending == nil {
+			t.Fatal("expected a pending sign-in")
+		}
+
+		// Cancel: valid state, error=access_denied, no code.
+		w := httptest.NewRecorder()
+		irc.parseAuthCode(w, httptest.NewRequest(http.MethodGet,
+			"/oauth/redirect?state="+url.QueryEscape(state)+"&error=access_denied", nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("cancel callback status = %d, want %d", w.Code, http.StatusBadRequest)
+		}
+		if !strings.Contains(w.Body.String(), "Sign-in was not completed") {
+			t.Errorf("body = %q, want the not-completed message", w.Body.String())
+		}
+		if c := atomic.LoadInt32(calls); c != 0 {
+			t.Errorf("exchanges = %d, want 0", c)
+		}
+		select {
+		case <-pending.done:
+			t.Fatal("pending sign-in was completed by the cancel callback")
+		case <-time.After(50 * time.Millisecond):
+		}
+		url2, err := irc.SignInLink()
+		if err != nil {
+			t.Fatalf("SignInLink after cancel: %v", err)
+		}
+		if url2 != authURL {
+			t.Error("expected the same URL after a cancelled sign-in")
+		}
+
+		// A correct callback with the same state now succeeds.
+		w = httptest.NewRecorder()
+		irc.parseAuthCode(w, httptest.NewRequest(http.MethodGet,
+			"/oauth/redirect?state="+url.QueryEscape(state)+"&code=test-code", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("retry callback status = %d, want %d", w.Code, http.StatusOK)
+		}
+		if got := irc.accessToken(); got != "new-access-token" {
+			t.Errorf("accessToken = %q, want %q", got, "new-access-token")
+		}
+		if c := atomic.LoadInt32(calls); c != 1 {
+			t.Errorf("exchanges = %d, want 1", c)
+		}
+	})
 }
 
 func TestParseAuthCodeStateHandling(t *testing.T) {

@@ -179,15 +179,19 @@ func (irc *IRC) parseAuthCode(w http.ResponseWriter, req *http.Request) {
 	code := req.FormValue("code")
 
 	// Validate and consume the state in one locked section so that at most
-	// one callback can ever pass. An empty state is never valid.
+	// one callback can ever pass. An empty state is never valid. The state is
+	// consumed only when a code is present: a callback with a valid state but
+	// no code is a cancel (error=access_denied) and must leave the sign-in
+	// pending so the same link can be retried.
 	irc.authMu.Lock()
 	pending := irc.pendingSignin
 	conf := irc.oauthConf
-	valid := pending != nil &&
+	stateValid := pending != nil &&
 		receivedState != "" &&
 		irc.oauthState != "" &&
 		subtle.ConstantTimeCompare([]byte(receivedState), []byte(irc.oauthState)) == 1
-	if valid {
+	cancelled := stateValid && code == ""
+	if stateValid && code != "" {
 		irc.oauthState = ""
 	}
 	irc.authMu.Unlock()
@@ -197,7 +201,12 @@ func (irc *IRC) parseAuthCode(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "OAuth not configured", http.StatusInternalServerError)
 		return
 	}
-	if !valid {
+	if cancelled {
+		irc.logger.Warn("oauth sign-in was not completed")
+		http.Error(w, "Sign-in was not completed. Use the same link to try again.", http.StatusBadRequest)
+		return
+	}
+	if !stateValid {
 		irc.logger.Error("invalid oauth state")
 		http.Error(w, "Invalid OAuth state", http.StatusBadRequest)
 		return
