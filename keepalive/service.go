@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -44,13 +45,14 @@ type ServiceState struct {
 
 // KeepAliveService monitors multiple services and alerts on failures
 type KeepAliveService struct {
-	services      map[string]*ServiceState
-	checkInterval time.Duration
-	alertInterval time.Duration
-	httpClient    *http.Client
-	alerter       Alerter
-	logger        *logging.Logger
-	mu            sync.RWMutex
+	services         map[string]*ServiceState
+	checkInterval    time.Duration
+	alertInterval    time.Duration
+	httpClient       *http.Client
+	signinLinkClient *http.Client
+	alerter          Alerter
+	logger           *logging.Logger
+	mu               sync.RWMutex
 }
 
 // Alerter defines the interface for sending alerts
@@ -72,6 +74,9 @@ func NewKeepAliveService(
 		alertInterval: alertInterval,
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
+		},
+		signinLinkClient: &http.Client{
+			Timeout: 5 * time.Second,
 		},
 		alerter: alerter,
 		logger:  logger,
@@ -295,11 +300,13 @@ func (kas *KeepAliveService) checkAuthHealth(ctx context.Context, state *Service
 	if authHealth.IsExpired {
 		state.mu.Lock()
 		// Only alert once per hour
-		if time.Since(state.LastAuthAlertTime) >= kas.alertInterval {
-			state.mu.Unlock()
+		shouldAlert := time.Since(state.LastAuthAlertTime) >= kas.alertInterval
+		state.mu.Unlock()
+		if shouldAlert {
 			msg := fmt.Sprintf("⚠️ Auth token for %s has EXPIRED! Last refreshed: %s",
 				state.Name,
 				authHealth.LastRefreshTime.Format(time.RFC3339))
+			msg = kas.withSignInLink(ctx, state, msg)
 			go func() {
 				if err := kas.alerter.SendAlert(ctx, state.Name, msg); err != nil {
 					kas.logger.Error("failed to send auth expiry alert", "error", err.Error())
@@ -307,8 +314,6 @@ func (kas *KeepAliveService) checkAuthHealth(ctx context.Context, state *Service
 			}()
 			state.mu.Lock()
 			state.LastAuthAlertTime = time.Now()
-			state.mu.Unlock()
-		} else {
 			state.mu.Unlock()
 		}
 		return
@@ -318,12 +323,14 @@ func (kas *KeepAliveService) checkAuthHealth(ctx context.Context, state *Service
 	if authHealth.HoursUntilExpiry <= 12 && authHealth.HoursUntilExpiry > 0 {
 		state.mu.Lock()
 		// Only alert once per hour
-		if time.Since(state.LastAuthAlertTime) >= kas.alertInterval {
-			state.mu.Unlock()
+		shouldAlert := time.Since(state.LastAuthAlertTime) >= kas.alertInterval
+		state.mu.Unlock()
+		if shouldAlert {
 			msg := fmt.Sprintf("⚠️ Auth token for %s will expire in %.1f hours (at %s). Please refresh the token.",
 				state.Name,
 				authHealth.HoursUntilExpiry,
 				authHealth.ExpirationTime.Format(time.RFC3339))
+			msg = kas.withSignInLink(ctx, state, msg)
 			go func() {
 				if err := kas.alerter.SendAlert(ctx, state.Name, msg); err != nil {
 					kas.logger.Error("failed to send auth expiry warning", "error", err.Error())
@@ -332,10 +339,57 @@ func (kas *KeepAliveService) checkAuthHealth(ctx context.Context, state *Service
 			state.mu.Lock()
 			state.LastAuthAlertTime = time.Now()
 			state.mu.Unlock()
-		} else {
-			state.mu.Unlock()
 		}
 	}
+}
+
+// withSignInLink appends a sign-in link to an auth alert message. It is only
+// called when an alert is really being sent. If anything fails, the message
+// is returned unchanged.
+func (kas *KeepAliveService) withSignInLink(ctx context.Context, state *ServiceState, msg string) string {
+	link := kas.fetchSignInLink(ctx, state)
+	if link == "" {
+		return msg
+	}
+	return fmt.Sprintf("%s\n\n🔗 Click here to sign in: %s", msg, link)
+}
+
+// fetchSignInLink POSTs to the bot's sign-in link endpoint and returns the
+// OAuth URL. The URL is accepted only if it is https on id.twitch.tv.
+// Any failure returns "".
+func (kas *KeepAliveService) fetchSignInLink(ctx context.Context, state *ServiceState) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, state.AuthHealthURL+"/signin-link", nil)
+	if err != nil {
+		kas.logger.Debug("failed to create sign-in link request", "error", err.Error())
+		return ""
+	}
+
+	resp, err := kas.signinLinkClient.Do(req)
+	if err != nil {
+		kas.logger.Debug("failed to fetch sign-in link", "error", err.Error())
+		return ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		kas.logger.Debug("sign-in link endpoint returned non-OK status", "status", resp.StatusCode)
+		return ""
+	}
+
+	var linkResp struct {
+		OAuthURL string `json:"oauth_url"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&linkResp); err != nil {
+		kas.logger.Debug("failed to decode sign-in link response", "error", err.Error())
+		return ""
+	}
+
+	u, err := url.Parse(linkResp.OAuthURL)
+	if err != nil || u.Scheme != "https" || u.Host != "id.twitch.tv" {
+		kas.logger.Debug("rejecting sign-in link: not an https id.twitch.tv URL")
+		return ""
+	}
+	return linkResp.OAuthURL
 }
 
 // ServiceStateSnapshot is a snapshot of a service state without locks
