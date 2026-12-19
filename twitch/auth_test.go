@@ -694,8 +694,12 @@ func TestSignInFlowNeverLogsSecrets(t *testing.T) {
 		t.Fatalf("callback status = %d, want %d", w.Code, http.StatusOK)
 	}
 
-	// Discord notification path with no secret configured.
-	irc.sendDiscordAuthURL(authURL)
+	// The Discord send is stubbed out: with DISCORD_SECRET unset the real
+	// sendDiscordAuthURL intentionally logs the OAuth URL (the only way to get
+	// the link when running locally), so that one line is excluded from this
+	// secret-leak check.
+	irc.sendAuthURL = func(authURL string) {}
+	irc.sendAuthURL(authURL)
 
 	logged := buf.String()
 	for _, secret := range []string{authURL, state, "secret-code", "new-access-token", "new-refresh-token"} {

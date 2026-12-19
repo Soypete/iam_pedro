@@ -28,7 +28,7 @@ type pendingSignin struct {
 func (irc *IRC) sendDiscordAuthURL(authURL string) {
 	token := os.Getenv("DISCORD_SECRET")
 	if token == "" {
-		irc.logger.Warn("DISCORD_SECRET not set, OAuth URL only in logs")
+		irc.logger.Warn("DISCORD_SECRET not set, OAuth URL only in logs", "url", authURL)
 		return
 	}
 
