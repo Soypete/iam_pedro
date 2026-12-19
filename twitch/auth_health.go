@@ -19,14 +19,19 @@ const tokenExpiryDuration = 12 * time.Hour
 
 // GetAuthHealth returns the current auth token health status
 func (irc *IRC) GetAuthHealth() AuthHealthResponse {
-	hasToken := irc.tok != nil && irc.tok.AccessToken != ""
-	expirationTime := irc.tokenRefreshTime.Add(tokenExpiryDuration)
+	irc.authMu.RLock()
+	tok := irc.tok
+	refreshTime := irc.tokenRefreshTime
+	irc.authMu.RUnlock()
+
+	hasToken := tok != nil && tok.AccessToken != ""
+	expirationTime := refreshTime.Add(tokenExpiryDuration)
 	hoursUntilExpiry := time.Until(expirationTime).Hours()
 	isExpired := time.Now().After(expirationTime)
 
 	return AuthHealthResponse{
 		HasToken:         hasToken,
-		LastRefreshTime:  irc.tokenRefreshTime,
+		LastRefreshTime:  refreshTime,
 		ExpirationTime:   expirationTime,
 		IsExpired:        isExpired,
 		HoursUntilExpiry: hoursUntilExpiry,

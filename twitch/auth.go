@@ -16,10 +16,18 @@ import (
 
 const discordAuthChannel = "pedrogpt"
 
+// pendingSignin tracks a sign-in flow that has been started but not yet
+// completed. done is closed exactly once, when the callback finishes (or fails).
+type pendingSignin struct {
+	authURL string
+	done    chan struct{}
+	err     error
+}
+
 func (irc *IRC) sendDiscordAuthURL(authURL string) {
 	token := os.Getenv("DISCORD_SECRET")
 	if token == "" {
-		irc.logger.Warn("DISCORD_SECRET not set, OAuth URL only in logs", "url", authURL)
+		irc.logger.Warn("DISCORD_SECRET not set, OAuth URL only in logs")
 		return
 	}
 
@@ -71,6 +79,82 @@ func generateStateString() (string, error) {
 	return base64.URLEncoding.EncodeToString(b), nil
 }
 
+// newOAuthConf builds the OAuth config from environment variables.
+func (irc *IRC) newOAuthConf() *oauth2.Config {
+	redirectHost := os.Getenv("OAUTH_REDIRECT_HOST")
+	if redirectHost == "" {
+		redirectHost = "localhost:3000"
+	}
+
+	return &oauth2.Config{
+		ClientID:     os.Getenv("TWITCH_ID"),
+		ClientSecret: os.Getenv("TWITCH_SECRET"),
+		Scopes:       []string{"chat:read", "chat:edit", "channel:moderate"},
+		RedirectURL:  fmt.Sprintf("https://%s/oauth/redirect", redirectHost),
+		Endpoint:     twitch.Endpoint,
+	}
+}
+
+// accessToken returns the current access token, read under the auth lock.
+func (irc *IRC) accessToken() string {
+	irc.authMu.RLock()
+	defer irc.authMu.RUnlock()
+	if irc.tok == nil {
+		return ""
+	}
+	return irc.tok.AccessToken
+}
+
+// SignInLink returns the URL of the pending sign-in, or starts a new sign-in
+// if none is pending. Starting a sign-in registers the callback server (once),
+// generates and stores a new OAuth state, and builds the authorize URL.
+// Asking again while a sign-in is pending returns the same URL.
+func (irc *IRC) SignInLink() (string, error) {
+	irc.authMu.Lock()
+	defer irc.authMu.Unlock()
+
+	if irc.oauthConf == nil {
+		irc.oauthConf = irc.newOAuthConf()
+	}
+	if irc.pendingSignin != nil {
+		return irc.pendingSignin.authURL, nil
+	}
+
+	if irc.startCallbackServer != nil {
+		irc.handlerOnce.Do(irc.startCallbackServer)
+	}
+
+	state, err := generateStateString()
+	if err != nil {
+		return "", fmt.Errorf("failed to generate oauth state: %w", err)
+	}
+	irc.oauthState = state
+	authURL := irc.oauthConf.AuthCodeURL(state, oauth2.AccessTypeOffline)
+	irc.pendingSignin = &pendingSignin{
+		authURL: authURL,
+		done:    make(chan struct{}),
+	}
+	return authURL, nil
+}
+
+// completeSignin records the outcome of a pending sign-in and signals its waiter.
+func (irc *IRC) completeSignin(pending *pendingSignin, err error) {
+	if pending == nil {
+		return
+	}
+	irc.authMu.Lock()
+	pending.err = err
+	if irc.pendingSignin == pending {
+		irc.pendingSignin = nil
+	}
+	irc.authMu.Unlock()
+	close(pending.done)
+}
+
+// parseAuthCode handles the OAuth redirect: it validates the state, exchanges
+// the code for a token (10s timeout), stores the token, and signals the
+// pending sign-in. A wrong or reused state is refused without touching the
+// pending sign-in.
 func (irc *IRC) parseAuthCode(w http.ResponseWriter, req *http.Request) {
 	err := req.ParseForm()
 	if err != nil {
@@ -79,26 +163,69 @@ func (irc *IRC) parseAuthCode(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	receivedState := req.FormValue("state")
-	if receivedState != irc.oauthState {
-		irc.logger.Error("invalid oauth state", "expected", irc.oauthState, "got", receivedState)
+	code := req.FormValue("code")
+
+	irc.authMu.Lock()
+	expectedState := irc.oauthState
+	pending := irc.pendingSignin
+	conf := irc.oauthConf
+	irc.authMu.Unlock()
+
+	if conf == nil {
+		irc.logger.Error("oauth config not initialized")
+		http.Error(w, "OAuth not configured", http.StatusInternalServerError)
+		return
+	}
+	if receivedState != expectedState {
+		irc.logger.Error("invalid oauth state")
 		http.Error(w, "Invalid OAuth state", http.StatusBadRequest)
 		return
 	}
-	irc.authCode = req.FormValue("code")
+
+	// Consume the state so a replayed callback is refused.
+	irc.authMu.Lock()
+	irc.oauthState = ""
+	irc.authMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	tok, err := conf.Exchange(ctx, code)
+	if err != nil {
+		irc.logger.Error("failed to exchange oauth code for token", "error", err.Error())
+		irc.completeSignin(pending, fmt.Errorf("failed to get token with auth code: %w", err))
+		http.Error(w, "token exchange failed", http.StatusInternalServerError)
+		return
+	}
+
+	irc.authMu.Lock()
+	irc.tok = tok
+	irc.tokenRefreshTime = time.Now()
+	irc.authMu.Unlock()
+	irc.completeSignin(pending, nil)
+	irc.logger.Info("token received successfully")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("OK"))
 }
 
 // tryRefreshToken uses the stored refresh token to silently obtain a new access token.
 func (irc *IRC) tryRefreshToken(ctx context.Context) error {
-	if irc.tok == nil || irc.tok.RefreshToken == "" || irc.oauthConf == nil {
+	irc.authMu.Lock()
+	tok := irc.tok
+	conf := irc.oauthConf
+	irc.authMu.Unlock()
+	if tok == nil || tok.RefreshToken == "" || conf == nil {
 		return fmt.Errorf("no refresh token available")
 	}
-	ts := irc.oauthConf.TokenSource(ctx, irc.tok)
+	ts := conf.TokenSource(ctx, tok)
 	newTok, err := ts.Token()
 	if err != nil {
 		return fmt.Errorf("refresh failed: %w", err)
 	}
+	irc.authMu.Lock()
 	irc.tok = newTok
 	irc.tokenRefreshTime = time.Now()
+	irc.authMu.Unlock()
 	irc.logger.Info("token refreshed silently")
 	return nil
 }
@@ -107,22 +234,12 @@ func (irc *IRC) tryRefreshToken(ctx context.Context) error {
 // Priority: TWITCH_REFRESH_TOKEN (silent refresh) → TWITCH_TOKEN (direct) → full OAuth flow.
 // Safe to call multiple times; the HTTP handler is registered only once.
 func (irc *IRC) AuthTwitch(ctx context.Context) error {
-	// Build OAuth config — needed for refresh and/or full OAuth flow.
-	redirectHost := os.Getenv("OAUTH_REDIRECT_HOST")
-	if redirectHost == "" {
-		redirectHost = "localhost:3000"
-	}
-
-	conf := &oauth2.Config{
-		ClientID:     os.Getenv("TWITCH_ID"),
-		ClientSecret: os.Getenv("TWITCH_SECRET"),
-		Scopes:       []string{"chat:read", "chat:edit", "channel:moderate"},
-		RedirectURL:  fmt.Sprintf("https://%s/oauth/redirect", redirectHost),
-		Endpoint:     twitch.Endpoint,
-	}
+	irc.authMu.Lock()
 	if irc.oauthConf == nil {
-		irc.oauthConf = conf
+		irc.oauthConf = irc.newOAuthConf()
 	}
+	existingTok := irc.tok
+	irc.authMu.Unlock()
 
 	tokenStr := os.Getenv("TWITCH_TOKEN")
 	refreshStr := os.Getenv("TWITCH_REFRESH_TOKEN")
@@ -130,7 +247,7 @@ func (irc *IRC) AuthTwitch(ctx context.Context) error {
 	// If we already have a token, this is a re-auth call (e.g. after "login authentication failed").
 	// Skip env var paths — they'd just load the same expired token again.
 	// Try silent refresh first; if that fails, fall through to interactive OAuth.
-	if irc.tok != nil {
+	if existingTok != nil {
 		irc.logger.Info("re-auth: existing token invalid, attempting silent refresh")
 		if err := irc.tryRefreshToken(ctx); err == nil {
 			return nil
@@ -141,10 +258,12 @@ func (irc *IRC) AuthTwitch(ctx context.Context) error {
 		// If a refresh token is available, try silent refresh first.
 		if refreshStr != "" {
 			irc.logger.Info("attempting silent token refresh using TWITCH_REFRESH_TOKEN")
+			irc.authMu.Lock()
 			irc.tok = &oauth2.Token{
 				AccessToken:  tokenStr,
 				RefreshToken: refreshStr,
 			}
+			irc.authMu.Unlock()
 			if err := irc.tryRefreshToken(ctx); err == nil {
 				return nil
 			}
@@ -154,47 +273,50 @@ func (irc *IRC) AuthTwitch(ctx context.Context) error {
 		// Fall back to direct access token from environment.
 		if tokenStr != "" && tokenStr != "null" && tokenStr != "placeholder" {
 			irc.logger.Info("using TWITCH_TOKEN from environment")
+			irc.authMu.Lock()
 			irc.tok = &oauth2.Token{
 				AccessToken: tokenStr,
 			}
 			irc.tokenRefreshTime = time.Now()
+			irc.authMu.Unlock()
 			return nil
 		}
 	}
 
 	// No env-based token available — run interactive OAuth flow.
-	irc.logger.Info("initiating interactive OAuth flow", "redirect_host", redirectHost)
+	irc.logger.Info("initiating interactive OAuth flow")
 
-	// Register the redirect handler exactly once across all AuthTwitch calls.
-	irc.handlerOnce.Do(func() {
-		http.HandleFunc("/oauth/redirect", irc.parseAuthCode)
-		go func() {
-			_ = http.ListenAndServe(":3000", nil)
-		}()
-	})
-
-	state, err := generateStateString()
+	authURL, err := irc.SignInLink()
 	if err != nil {
-		return fmt.Errorf("failed to generate oauth state: %w", err)
+		return err
 	}
-	irc.oauthState = state
-
-	// Reset authCode so a stale value from a previous flow doesn't skip the wait.
-	irc.authCode = ""
-
-	authURL := irc.oauthConf.AuthCodeURL(state, oauth2.AccessTypeOffline)
 	irc.sendDiscordAuthURL(authURL)
 
-	for irc.authCode == "" {
-		time.Sleep(1 * time.Second)
+	irc.authMu.Lock()
+	pending := irc.pendingSignin
+	tok := irc.tok
+	irc.authMu.Unlock()
+	if pending == nil {
+		// The callback already finished before we started waiting.
+		if tok != nil {
+			irc.logger.Info("token received successfully")
+			return nil
+		}
+		return fmt.Errorf("sign-in completed without a token")
 	}
 
-	irc.logger.Info("auth code received, exchanging for token")
-	irc.tok, err = irc.oauthConf.Exchange(ctx, irc.authCode)
-	if err != nil {
-		return fmt.Errorf("failed to get token with auth code: %w", err)
+	<-pending.done
+
+	irc.authMu.Lock()
+	signErr := pending.err
+	tok = irc.tok
+	irc.authMu.Unlock()
+	if signErr != nil {
+		return signErr
 	}
-	irc.tokenRefreshTime = time.Now()
+	if tok == nil {
+		return fmt.Errorf("no token after sign-in")
+	}
 	irc.logger.Info("token received successfully")
 	return nil
 }
