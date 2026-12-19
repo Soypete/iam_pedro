@@ -77,7 +77,7 @@ func TestRegisterSignInLinkHandler(t *testing.T) {
 		_, _ = w.Write([]byte(`{"oauth_url":"https://id.twitch.tv/oauth2/authorize"}`))
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/healthz/auth/signin-link", nil)
+	req := httptest.NewRequest(http.MethodPost, "/auth/signin-link", nil)
 	w := httptest.NewRecorder()
 	http.DefaultServeMux.ServeHTTP(w, req)
 

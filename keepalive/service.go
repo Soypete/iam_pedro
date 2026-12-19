@@ -354,11 +354,35 @@ func (kas *KeepAliveService) withSignInLink(ctx context.Context, state *ServiceS
 	return fmt.Sprintf("%s\n\n🔗 Click here to sign in: %s", msg, link)
 }
 
+// signinLinkURL builds the sign-in link endpoint URL from the auth health
+// URL, keeping its scheme and host and using the fixed /auth/signin-link
+// path. The sign-in link endpoint lives outside the /healthz* prefix the
+// ingress exposes, so it cannot be derived by appending to AuthHealthURL.
+// Any query or fragment on AuthHealthURL is dropped.
+func signinLinkURL(authHealthURL string) (string, error) {
+	u, err := url.Parse(authHealthURL)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("auth health URL has no scheme or host")
+	}
+	u.Path = "/auth/signin-link"
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String(), nil
+}
+
 // fetchSignInLink POSTs to the bot's sign-in link endpoint and returns the
 // OAuth URL. The URL is accepted only if it is https on id.twitch.tv.
 // Any failure returns "".
 func (kas *KeepAliveService) fetchSignInLink(ctx context.Context, state *ServiceState) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, state.AuthHealthURL+"/signin-link", nil)
+	linkURL, err := signinLinkURL(state.AuthHealthURL)
+	if err != nil {
+		kas.logger.Debug("failed to build sign-in link URL", "error", err.Error())
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, linkURL, nil)
 	if err != nil {
 		kas.logger.Debug("failed to create sign-in link request", "error", err.Error())
 		return ""

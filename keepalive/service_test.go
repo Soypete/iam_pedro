@@ -187,7 +187,7 @@ func newAuthTestServer(t *testing.T, health AuthHealthResponse, linkURL string, 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(health)
 	})
-	mux.HandleFunc("/healthz/auth/signin-link", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/auth/signin-link", func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&linkCalls, 1)
 		if linkDelay > 0 {
 			time.Sleep(linkDelay)
@@ -371,5 +371,57 @@ func TestCheckAuthHealth_NoLinkFetchWhenNoAlert(t *testing.T) {
 	}
 	if got := linkCallCount(linkCalls); got != 0 {
 		t.Errorf("expected no sign-in link request when no alert is sent, got %d", got)
+	}
+}
+
+func TestSignInLinkURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "keeps scheme and host, uses the fixed path",
+			in:   "http://pedro-twitch:6060/healthz/auth",
+			want: "http://pedro-twitch:6060/auth/signin-link",
+		},
+		{
+			name: "https scheme",
+			in:   "https://pedro-twitch:6060/healthz/auth",
+			want: "https://pedro-twitch:6060/auth/signin-link",
+		},
+		{
+			name: "drops the query",
+			in:   "http://pedro-twitch:6060/healthz/auth?probe=1",
+			want: "http://pedro-twitch:6060/auth/signin-link",
+		},
+		{
+			name:    "no scheme or host",
+			in:      "not-a-url",
+			wantErr: true,
+		},
+		{
+			name:    "empty",
+			in:      "",
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := signinLinkURL(tt.in)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected an error, got %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("signinLinkURL(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
 	}
 }

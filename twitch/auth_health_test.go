@@ -236,7 +236,7 @@ func TestSignInLinkHandler(t *testing.T) {
 		handler := irc.SignInLinkHandler()
 
 		w := httptest.NewRecorder()
-		handler(w, httptest.NewRequest(http.MethodGet, "/healthz/auth/signin-link", nil))
+		handler(w, httptest.NewRequest(http.MethodGet, "/auth/signin-link", nil))
 
 		if w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("status = %d, want %d", w.Code, http.StatusMethodNotAllowed)
@@ -254,7 +254,7 @@ func TestSignInLinkHandler(t *testing.T) {
 		handler := irc.SignInLinkHandler()
 
 		w := httptest.NewRecorder()
-		handler(w, httptest.NewRequest(http.MethodPost, "/healthz/auth/signin-link", nil))
+		handler(w, httptest.NewRequest(http.MethodPost, "/auth/signin-link", nil))
 
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
@@ -276,13 +276,13 @@ func TestSignInLinkHandler(t *testing.T) {
 		handler := irc.SignInLinkHandler()
 
 		w := httptest.NewRecorder()
-		handler(w, httptest.NewRequest(http.MethodPost, "/healthz/auth/signin-link", nil))
+		handler(w, httptest.NewRequest(http.MethodPost, "/auth/signin-link", nil))
 		if w.Code != http.StatusOK {
 			t.Fatalf("first POST status = %d, want %d", w.Code, http.StatusOK)
 		}
 
 		w = httptest.NewRecorder()
-		handler(w, httptest.NewRequest(http.MethodPost, "/healthz/auth/signin-link", nil))
+		handler(w, httptest.NewRequest(http.MethodPost, "/auth/signin-link", nil))
 		if w.Code != http.StatusTooManyRequests {
 			t.Fatalf("second POST status = %d, want %d", w.Code, http.StatusTooManyRequests)
 		}
@@ -296,7 +296,7 @@ func TestSignInLinkHandler(t *testing.T) {
 		handler := irc.SignInLinkHandler()
 
 		w := httptest.NewRecorder()
-		handler(w, httptest.NewRequest(http.MethodPost, "/healthz/auth/signin-link", nil))
+		handler(w, httptest.NewRequest(http.MethodPost, "/auth/signin-link", nil))
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
 		}
