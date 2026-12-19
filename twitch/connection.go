@@ -31,7 +31,7 @@ type IRC struct {
 	Client              *v2.Client
 	tok                 *oauth2.Token
 	tokenRefreshTime    time.Time    // Time when the token was last refreshed
-	authMu              sync.RWMutex // guards tok, tokenRefreshTime, oauthState, pendingSignin
+	authMu              sync.RWMutex // guards tok, tokenRefreshTime, oauthState, oauthConf, pendingSignin
 	llm                 ai.Chatter
 	oauthState          string
 	oauthConf           *oauth2.Config

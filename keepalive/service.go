@@ -351,7 +351,7 @@ func (kas *KeepAliveService) withSignInLink(ctx context.Context, state *ServiceS
 	if link == "" {
 		return msg
 	}
-	return fmt.Sprintf("%s\n\n🔗 Click here to sign in: %s", msg, link)
+	return fmt.Sprintf("%s\n\n🔗 Sign in as the BOT account: %s", msg, link)
 }
 
 // signinLinkURL builds the sign-in link endpoint URL from the auth health
@@ -379,24 +379,24 @@ func signinLinkURL(authHealthURL string) (string, error) {
 func (kas *KeepAliveService) fetchSignInLink(ctx context.Context, state *ServiceState) string {
 	linkURL, err := signinLinkURL(state.AuthHealthURL)
 	if err != nil {
-		kas.logger.Debug("failed to build sign-in link URL", "error", err.Error())
+		kas.logger.Warn("failed to build sign-in link URL", "error", err.Error())
 		return ""
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, linkURL, nil)
 	if err != nil {
-		kas.logger.Debug("failed to create sign-in link request", "error", err.Error())
+		kas.logger.Warn("failed to create sign-in link request", "error", err.Error())
 		return ""
 	}
 
 	resp, err := kas.signinLinkClient.Do(req)
 	if err != nil {
-		kas.logger.Debug("failed to fetch sign-in link", "error", err.Error())
+		kas.logger.Warn("failed to fetch sign-in link", "error", err.Error())
 		return ""
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		kas.logger.Debug("sign-in link endpoint returned non-OK status", "status", resp.StatusCode)
+		kas.logger.Warn("sign-in link endpoint returned non-OK status", "status", resp.StatusCode)
 		return ""
 	}
 
@@ -404,13 +404,13 @@ func (kas *KeepAliveService) fetchSignInLink(ctx context.Context, state *Service
 		OAuthURL string `json:"oauth_url"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&linkResp); err != nil {
-		kas.logger.Debug("failed to decode sign-in link response", "error", err.Error())
+		kas.logger.Warn("failed to decode sign-in link response", "error", err.Error())
 		return ""
 	}
 
 	u, err := url.Parse(linkResp.OAuthURL)
 	if err != nil || u.Scheme != "https" || u.Host != "id.twitch.tv" {
-		kas.logger.Debug("rejecting sign-in link: not an https id.twitch.tv URL")
+		kas.logger.Warn("rejecting sign-in link: not an https id.twitch.tv URL")
 		return ""
 	}
 	return linkResp.OAuthURL
