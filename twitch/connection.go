@@ -36,6 +36,8 @@ type IRC struct {
 	oauthState          string
 	oauthConf           *oauth2.Config
 	pendingSignin       *pendingSignin
+	tokenValidateURL    string // Twitch token validate endpoint; default when empty
+	tokenValidateClient *http.Client
 	startCallbackServer func()
 	sendAuthURL         func(authURL string)
 	handlerOnce         sync.Once

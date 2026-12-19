@@ -664,6 +664,197 @@ func TestAuthTwitchSignInFailure(t *testing.T) {
 	})
 }
 
+// newValidateServer returns a test server that answers token validate
+// requests with the given status and body, checking the Authorization header.
+func newValidateServer(t *testing.T, status int, body string, delay time.Duration) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "OAuth test-token" {
+			t.Errorf("Authorization = %q, want %q", got, "OAuth test-token")
+		}
+		if r.URL.Path != "/oauth2/validate" {
+			t.Errorf("path = %q, want /oauth2/validate", r.URL.Path)
+		}
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+}
+
+func TestFetchTokenExpiry(t *testing.T) {
+	start := time.Now()
+
+	t.Run("200 with expires_in sets the expiry from the start time", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusOK, `{"access_token":"test-token","expires_in":14400}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		expiry, invalid, ok := irc.fetchTokenExpiry(context.Background(), start, "test-token")
+		if !ok || invalid {
+			t.Fatalf("ok = %v, invalid = %v, want a valid token", ok, invalid)
+		}
+		want := start.Add(4 * time.Hour)
+		if diff := expiry.Sub(want); diff < -time.Second || diff > time.Second {
+			t.Errorf("expiry = %v, want ~%v", expiry, want)
+		}
+	})
+
+	t.Run("200 with expires_in 0 means no known expiry", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusOK, `{"access_token":"test-token","expires_in":0}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		expiry, invalid, ok := irc.fetchTokenExpiry(context.Background(), start, "test-token")
+		if ok || invalid {
+			t.Fatalf("ok = %v, invalid = %v, want unknown and not invalid", ok, invalid)
+		}
+		if !expiry.IsZero() {
+			t.Errorf("expiry = %v, want zero", expiry)
+		}
+	})
+
+	t.Run("200 without expires_in means no known expiry", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusOK, `{"access_token":"test-token"}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		_, invalid, ok := irc.fetchTokenExpiry(context.Background(), start, "test-token")
+		if ok || invalid {
+			t.Fatalf("ok = %v, invalid = %v, want unknown and not invalid", ok, invalid)
+		}
+	})
+
+	t.Run("401 means the token is invalid", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusUnauthorized, `{"error":"invalid_token"}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		_, invalid, ok := irc.fetchTokenExpiry(context.Background(), start, "test-token")
+		if !ok || !invalid {
+			t.Fatalf("ok = %v, invalid = %v, want an invalid token", ok, invalid)
+		}
+	})
+
+	t.Run("500 means the expiry is unknown", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusInternalServerError, `oops`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		_, invalid, ok := irc.fetchTokenExpiry(context.Background(), start, "test-token")
+		if ok || invalid {
+			t.Fatalf("ok = %v, invalid = %v, want unknown and not invalid", ok, invalid)
+		}
+	})
+
+	t.Run("timeout means the expiry is unknown", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusOK, `{"expires_in":14400}`, 500*time.Millisecond)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{
+			logger:              logger,
+			tokenValidateURL:    server.URL + "/oauth2/validate",
+			tokenValidateClient: &http.Client{Timeout: 50 * time.Millisecond},
+		}
+
+		_, invalid, ok := irc.fetchTokenExpiry(context.Background(), start, "test-token")
+		if ok || invalid {
+			t.Fatalf("ok = %v, invalid = %v, want unknown and not invalid", ok, invalid)
+		}
+	})
+
+	t.Run("the token is never logged", func(t *testing.T) {
+		var buf bytes.Buffer
+		server := newValidateServer(t, http.StatusInternalServerError, `oops`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("debug"), &buf)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		_, _, _ = irc.fetchTokenExpiry(context.Background(), start, "test-token")
+
+		if strings.Contains(buf.String(), "test-token") {
+			t.Errorf("log output contains the token: %q", buf.String())
+		}
+	})
+}
+
+func TestAuthTwitchEnvToken(t *testing.T) {
+	t.Run("valid token gets its expiry from validate", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusOK, `{"access_token":"test-token","expires_in":14400}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		t.Setenv("TWITCH_TOKEN", "test-token")
+		t.Setenv("TWITCH_REFRESH_TOKEN", "")
+
+		if err := irc.AuthTwitch(context.Background()); err != nil {
+			t.Fatalf("AuthTwitch: %v", err)
+		}
+		if got := irc.accessToken(); got != "test-token" {
+			t.Errorf("accessToken = %q, want %q", got, "test-token")
+		}
+		irc.authMu.RLock()
+		expiry := irc.tok.Expiry
+		irc.authMu.RUnlock()
+		if expiry.IsZero() {
+			t.Fatal("expected the token expiry to be set")
+		}
+		if !expiry.After(time.Now().Add(3 * time.Hour)) {
+			t.Errorf("expiry = %v, want about 4 hours from now", expiry)
+		}
+	})
+
+	t.Run("401 marks the token as expired without failing startup", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusUnauthorized, `{"error":"invalid_token"}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		t.Setenv("TWITCH_TOKEN", "test-token")
+		t.Setenv("TWITCH_REFRESH_TOKEN", "")
+
+		if err := irc.AuthTwitch(context.Background()); err != nil {
+			t.Fatalf("startup behaviour must stay the same: %v", err)
+		}
+		if got := irc.accessToken(); got != "test-token" {
+			t.Errorf("accessToken = %q, want %q", got, "test-token")
+		}
+		health := irc.GetAuthHealth()
+		if !health.IsExpired {
+			t.Error("expected the rejected token to be reported expired")
+		}
+	})
+
+	t.Run("validate failure leaves the expiry unknown", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusInternalServerError, `oops`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		t.Setenv("TWITCH_TOKEN", "test-token")
+		t.Setenv("TWITCH_REFRESH_TOKEN", "")
+
+		if err := irc.AuthTwitch(context.Background()); err != nil {
+			t.Fatalf("AuthTwitch: %v", err)
+		}
+		health := irc.GetAuthHealth()
+		if health.IsExpired {
+			t.Error("expected an unknown expiry to be reported not expired")
+		}
+		if health.HoursUntilExpiry != 0 {
+			t.Errorf("HoursUntilExpiry = %v, want 0", health.HoursUntilExpiry)
+		}
+	})
+}
+
 func TestSignInFlowNeverLogsSecrets(t *testing.T) {
 	var buf bytes.Buffer
 	logger := logging.NewLogger(logging.LogLevel("debug"), &buf)

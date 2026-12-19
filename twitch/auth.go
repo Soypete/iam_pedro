@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -255,6 +256,67 @@ func (irc *IRC) tryRefreshToken(ctx context.Context) error {
 	return nil
 }
 
+const defaultTokenValidateURL = "https://id.twitch.tv/oauth2/validate"
+
+// tokenValidateResponse is the part of the Twitch validate response that
+// says how long the token lives.
+type tokenValidateResponse struct {
+	ExpiresIn *int64 `json:"expires_in"`
+}
+
+// fetchTokenExpiry asks Twitch to validate the token and returns its expiry
+// time, computed from start so the request's own duration is not counted
+// against the token's lifetime. It returns (expiry, invalid, ok):
+//   - ok and not invalid: the token is valid and expires at expiry
+//   - ok and invalid:     Twitch rejected the token (401); treat it as expired
+//   - not ok:             the expiry is unknown; never mark it expired
+//
+// The token is never logged.
+func (irc *IRC) fetchTokenExpiry(ctx context.Context, start time.Time, token string) (time.Time, bool, bool) {
+	validateURL := irc.tokenValidateURL
+	if validateURL == "" {
+		validateURL = defaultTokenValidateURL
+	}
+	client := irc.tokenValidateClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, validateURL, nil)
+	if err != nil {
+		irc.logger.Warn("failed to build token validate request, expiry unknown", "error", err.Error())
+		return time.Time{}, false, false
+	}
+	req.Header.Set("Authorization", "OAuth "+token)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		irc.logger.Warn("failed to validate twitch token, expiry unknown", "error", err.Error())
+		return time.Time{}, false, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var body tokenValidateResponse
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			irc.logger.Warn("failed to decode token validate response, expiry unknown", "error", err.Error())
+			return time.Time{}, false, false
+		}
+		if body.ExpiresIn == nil || *body.ExpiresIn <= 0 {
+			irc.logger.Warn("token validate response has no usable expires_in, expiry unknown")
+			return time.Time{}, false, false
+		}
+		return start.Add(time.Duration(*body.ExpiresIn) * time.Second), false, true
+	case http.StatusUnauthorized:
+		irc.logger.Warn("twitch token is invalid")
+		return time.Time{}, true, true
+	default:
+		irc.logger.Warn("token validate returned unexpected status, expiry unknown", "status", resp.StatusCode)
+		return time.Time{}, false, false
+	}
+}
+
 // AuthTwitch uses oauth2 protocol to retrieve oauth2 token for twitch IRC.
 // Priority: TWITCH_REFRESH_TOKEN (silent refresh) → TWITCH_TOKEN (direct) → full OAuth flow.
 // Safe to call multiple times; the HTTP handler is registered only once.
@@ -298,10 +360,19 @@ func (irc *IRC) AuthTwitch(ctx context.Context) error {
 		// Fall back to direct access token from environment.
 		if tokenStr != "" && tokenStr != "null" && tokenStr != "placeholder" {
 			irc.logger.Info("using TWITCH_TOKEN from environment")
-			irc.authMu.Lock()
-			irc.tok = &oauth2.Token{
-				AccessToken: tokenStr,
+			tok := &oauth2.Token{AccessToken: tokenStr}
+			// The env token carries no expiry of its own; ask Twitch once how
+			// long it lives. The HTTP call runs without holding authMu.
+			start := time.Now()
+			expiry, invalid, ok := irc.fetchTokenExpiry(ctx, start, tokenStr)
+			switch {
+			case ok && invalid:
+				tok.Expiry = start
+			case ok:
+				tok.Expiry = expiry
 			}
+			irc.authMu.Lock()
+			irc.tok = tok
 			irc.tokenRefreshTime = time.Now()
 			irc.authMu.Unlock()
 			return nil
