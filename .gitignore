@@ -31,11 +31,10 @@ remote-deploy.sh
 # Crush config
 .crush.json
 
-# Palace session data (per-stream memory)
+# Local chat data
 data/
-palaces/
 
-# LiteDB (mempalace storage)
+# LiteDB files
 .lo/
 lo.db
 lo.db-shm

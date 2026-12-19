@@ -66,12 +66,8 @@ func (c *Client) callLLM(ctx context.Context, injection []string, messageID uuid
 func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMessage, messageID uuid.UUID) (types.TwitchMessage, error) {
 	c.logger.Debug("processing single message response", "messageID", messageID)
 
-	// Build user message with palace context if available
+	// Build user message from the chat message
 	userMessage := fmt.Sprintf("%s: %s", msg.Username, msg.Text)
-	if msg.PalaceContext != "" {
-		userMessage = fmt.Sprintf("Relevant conversation context from this stream:\n%s\n\n%s", msg.PalaceContext, userMessage)
-		c.logger.Debug("injected palace context into prompt", "contextLength", len(msg.PalaceContext))
-	}
 
 	resp, err := c.callLLM(ctx, []string{userMessage}, messageID)
 	if err != nil {

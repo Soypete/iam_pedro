@@ -6,7 +6,7 @@ Centralized ontology files used across Pedro projects.
 
 | Ontology | Path |
 |----------|------|
-| twitch_topics.ttl | `internal/mempalace/ontology/testdata/twitch_topics.ttl` |
+| twitch_topics.ttl | `internal/ontology/twitch_topics.ttl` |
 | ontology.jsonld | `../professor_pedro/tui/internal/storage/sample-course/intro-ai-programming/ontology.jsonld` |
 | edu.ttl | `../professor_pedro/pkg/rdf/testdata/edu.ttl` |
 | pko.ttl | `../professor_pedro/tools/pko-graph/pko.ttl` |

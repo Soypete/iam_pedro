@@ -109,7 +109,7 @@ if [[ -n "$POD" ]]; then
     | head -c 200 || echo "(embed curl failed — check 'kubectl logs -n $NAMESPACE $POD -c embed')"
   echo ""
   echo "Logs: kubectl logs -n $NAMESPACE $POD -c embed       # embeddings server"
-  echo "      kubectl logs -n $NAMESPACE $POD -c twitch-bot  # mem-palace ontology load + migration 0010"
+  echo "      kubectl logs -n $NAMESPACE $POD -c twitch-bot  # FAQ setup + migration 0010"
 fi
 
 echo ""

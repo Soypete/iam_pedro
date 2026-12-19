@@ -3,7 +3,7 @@
 # Build and push the embeddings sidecar image (pedro-embed).
 #
 # A CPU-only llama.cpp server serving nomic-embed-text (768-dim, mean pooling) on
-# :8081. Runs as a sidecar in the twitch-bot pod so mem-palace / FAQ can embed text
+# :8081. Runs as a sidecar in the twitch-bot pod so the FAQ can embed text
 # (the pedrogpt chat server runs MTP and no longer serves /v1/embeddings).
 #
 # Usage:

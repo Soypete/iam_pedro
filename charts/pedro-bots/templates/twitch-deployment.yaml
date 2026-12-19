@@ -111,7 +111,7 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
         {{- if .Values.twitchBot.embedSidecar.enabled }}
         # Embeddings sidecar: CPU llama.cpp serving nomic-embed-text on :8081.
-        # mem-palace / FAQ reach it via http://localhost:8081 (EMBEDDINGS_PATH).
+        # The FAQ reaches it via http://localhost:8081 (EMBEDDINGS_PATH).
         - name: embed
           image: "{{ .Values.twitchBot.embedSidecar.image.repository }}:{{ .Values.twitchBot.embedSidecar.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -151,7 +151,7 @@ spec:
         {{- range .Values.twitchBot.volumes }}
         - name: {{ .name }}
           persistentVolumeClaim:
-            claimName: {{ .claimName | default "pedro-palaces" }}
+            claimName: {{ required "twitchBot.volumes[].claimName is required" .claimName }}
         {{- end }}
         {{- end }}
 {{- end }}
