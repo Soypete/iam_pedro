@@ -130,6 +130,11 @@ func (s *Server) RegisterAuthHealthHandler(handler http.HandlerFunc) {
 	http.HandleFunc("/healthz/auth", handler)
 }
 
+// RegisterSignInLinkHandler registers the sign-in link endpoint
+func (s *Server) RegisterSignInLinkHandler(handler http.HandlerFunc) {
+	http.HandleFunc("/healthz/auth/signin-link", handler)
+}
+
 // healthzHandler returns a simple health check response
 func healthzHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
