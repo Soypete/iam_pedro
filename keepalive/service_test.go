@@ -309,8 +309,8 @@ func TestCheckAuthHealth_WarningWhenUnderAnHour(t *testing.T) {
 	if len(alerter.snapshot()) != 1 {
 		t.Fatalf("expected 1 warning for a token with 30 minutes left, got %d", len(alerter.snapshot()))
 	}
-	if !strings.Contains(alerter.snapshot()[0], "will expire in") {
-		t.Errorf("unexpected warning message: %q", alerter.snapshot()[0])
+	if !strings.Contains(alerter.snapshot()[0], "will expire in 30 minutes") {
+		t.Errorf("expected the warning to show minutes, got %q", alerter.snapshot()[0])
 	}
 	if got := linkCallCount(linkCalls); got != 1 {
 		t.Errorf("expected 1 sign-in link request, got %d", got)

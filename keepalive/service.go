@@ -331,9 +331,10 @@ func (kas *KeepAliveService) checkAuthHealth(ctx context.Context, state *Service
 		shouldAlert := time.Since(state.LastAuthAlertTime) >= kas.alertInterval
 		state.mu.Unlock()
 		if shouldAlert {
-			msg := fmt.Sprintf("⚠️ Auth token for %s will expire in %.1f hours (at %s). Please refresh the token.",
+			minutes := int(authHealth.HoursUntilExpiry*60 + 0.5)
+			msg := fmt.Sprintf("⚠️ Auth token for %s will expire in %d minutes (at %s). Please refresh the token.",
 				state.Name,
-				authHealth.HoursUntilExpiry,
+				minutes,
 				authHealth.ExpirationTime.Format(time.RFC3339))
 			msg = kas.withSignInLink(ctx, state, msg)
 			go func() {
