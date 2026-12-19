@@ -268,6 +268,77 @@ func TestCheckAuthHealth_ExpiringSoonAlertIncludesLink(t *testing.T) {
 	}
 }
 
+func TestCheckAuthHealth_NoWarningWhenTokenFresh(t *testing.T) {
+	health := AuthHealthResponse{
+		HasToken:         true,
+		LastRefreshTime:  time.Now().Add(-time.Hour),
+		ExpirationTime:   time.Now().Add(4 * time.Hour),
+		IsExpired:        false,
+		HoursUntilExpiry: 4,
+	}
+	server, linkCalls := newAuthTestServer(t, health, validSignInLink, http.StatusOK, 0)
+	defer server.Close()
+	kas, state, alerter := newAuthTestService(t, server.URL)
+
+	kas.checkAuthHealth(context.Background(), state)
+	time.Sleep(100 * time.Millisecond)
+
+	if len(alerter.snapshot()) != 0 {
+		t.Fatalf("expected no alert for a token with 4 hours left, got %d", len(alerter.snapshot()))
+	}
+	if got := linkCallCount(linkCalls); got != 0 {
+		t.Errorf("expected no sign-in link request, got %d", got)
+	}
+}
+
+func TestCheckAuthHealth_WarningWhenUnderAnHour(t *testing.T) {
+	health := AuthHealthResponse{
+		HasToken:         true,
+		LastRefreshTime:  time.Now().Add(-time.Hour),
+		ExpirationTime:   time.Now().Add(30 * time.Minute),
+		IsExpired:        false,
+		HoursUntilExpiry: 0.5,
+	}
+	server, linkCalls := newAuthTestServer(t, health, validSignInLink, http.StatusOK, 0)
+	defer server.Close()
+	kas, state, alerter := newAuthTestService(t, server.URL)
+
+	kas.checkAuthHealth(context.Background(), state)
+	time.Sleep(100 * time.Millisecond)
+
+	if len(alerter.snapshot()) != 1 {
+		t.Fatalf("expected 1 warning for a token with 30 minutes left, got %d", len(alerter.snapshot()))
+	}
+	if !strings.Contains(alerter.snapshot()[0], "will expire in 30 minutes") {
+		t.Errorf("expected the warning to show minutes, got %q", alerter.snapshot()[0])
+	}
+	if got := linkCallCount(linkCalls); got != 1 {
+		t.Errorf("expected 1 sign-in link request, got %d", got)
+	}
+}
+
+func TestCheckAuthHealth_UnknownExpiryNoAlert(t *testing.T) {
+	health := AuthHealthResponse{
+		HasToken:         true,
+		LastRefreshTime:  time.Now(),
+		IsExpired:        false,
+		HoursUntilExpiry: 0,
+	}
+	server, linkCalls := newAuthTestServer(t, health, validSignInLink, http.StatusOK, 0)
+	defer server.Close()
+	kas, state, alerter := newAuthTestService(t, server.URL)
+
+	kas.checkAuthHealth(context.Background(), state)
+	time.Sleep(100 * time.Millisecond)
+
+	if len(alerter.snapshot()) != 0 {
+		t.Fatalf("expected no alert for an unknown expiry, got %d", len(alerter.snapshot()))
+	}
+	if got := linkCallCount(linkCalls); got != 0 {
+		t.Errorf("expected no sign-in link request, got %d", got)
+	}
+}
+
 func TestCheckAuthHealth_LinkEndpointErrorSendsAlertWithoutLink(t *testing.T) {
 	health := AuthHealthResponse{
 		HasToken:         true,

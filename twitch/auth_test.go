@@ -664,6 +664,402 @@ func TestAuthTwitchSignInFailure(t *testing.T) {
 	})
 }
 
+// newValidateServer returns a test server that answers token validate
+// requests with the given status and body, checking the Authorization header.
+func newValidateServer(t *testing.T, status int, body string, delay time.Duration) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "OAuth test-token" {
+			t.Errorf("Authorization = %q, want %q", got, "OAuth test-token")
+		}
+		if r.URL.Path != "/oauth2/validate" {
+			t.Errorf("path = %q, want /oauth2/validate", r.URL.Path)
+		}
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+}
+
+// validateResponse is one scripted response for newScriptedValidateServer.
+type validateResponse struct {
+	status int
+	body   string
+}
+
+// newScriptedValidateServer returns a validate server that returns the given
+// sequence of responses, one per request, repeating the last once the sequence
+// is exhausted. It records the number of requests received.
+func newScriptedValidateServer(t *testing.T, responses []validateResponse) (*httptest.Server, *int32) {
+	t.Helper()
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		i := int(n) - 1
+		if i >= len(responses) {
+			i = len(responses) - 1
+		}
+		resp := responses[i]
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.status)
+		_, _ = w.Write([]byte(resp.body))
+	}))
+	return server, &calls
+}
+
+// waitFor polls fn every 5 ms until it returns true or the deadline passes.
+func waitFor(t *testing.T, deadline time.Duration, fn func() bool) bool {
+	t.Helper()
+	end := time.Now().Add(deadline)
+	for time.Now().Before(end) {
+		if fn() {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return fn()
+}
+
+func TestFetchTokenExpiry(t *testing.T) {
+	t.Run("200 with expires_in sets the expiry", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusOK, `{"access_token":"test-token","expires_in":14400}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		before := time.Now()
+		expiry, err := irc.fetchTokenExpiry(context.Background(), "test-token")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		// The expiry is computed from the time taken before the request, so it
+		// is at least before+4h and not much more.
+		if !expiry.After(before.Add(4 * time.Hour)) {
+			t.Errorf("expiry = %v, want after %v", expiry, before.Add(4*time.Hour))
+		}
+		if expiry.After(before.Add(4 * time.Hour).Add(time.Second)) {
+			t.Errorf("expiry = %v, want within 1s of %v", expiry, before.Add(4*time.Hour))
+		}
+	})
+
+	t.Run("200 with expires_in 0 means no known expiry", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusOK, `{"access_token":"test-token","expires_in":0}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		expiry, err := irc.fetchTokenExpiry(context.Background(), "test-token")
+		if !errors.Is(err, errTokenNoExpiry) {
+			t.Fatalf("err = %v, want errTokenNoExpiry", err)
+		}
+		if !expiry.IsZero() {
+			t.Errorf("expiry = %v, want zero", expiry)
+		}
+	})
+
+	t.Run("200 without expires_in means no known expiry", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusOK, `{"access_token":"test-token"}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		_, err := irc.fetchTokenExpiry(context.Background(), "test-token")
+		if !errors.Is(err, errTokenNoExpiry) {
+			t.Fatalf("err = %v, want errTokenNoExpiry", err)
+		}
+	})
+
+	t.Run("401 means the token is invalid", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusUnauthorized, `{"error":"invalid_token"}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		_, err := irc.fetchTokenExpiry(context.Background(), "test-token")
+		if !errors.Is(err, errTokenInvalid) {
+			t.Fatalf("err = %v, want errTokenInvalid", err)
+		}
+	})
+
+	t.Run("500 is a temporary failure", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusInternalServerError, `oops`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		_, err := irc.fetchTokenExpiry(context.Background(), "test-token")
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		if errors.Is(err, errTokenInvalid) || errors.Is(err, errTokenNoExpiry) {
+			t.Fatalf("err = %v, want a temporary (non-sentinel) error", err)
+		}
+	})
+
+	t.Run("timeout is a temporary failure", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusOK, `{"expires_in":14400}`, 500*time.Millisecond)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{
+			logger:              logger,
+			tokenValidateURL:    server.URL + "/oauth2/validate",
+			tokenValidateClient: &http.Client{Timeout: 50 * time.Millisecond},
+		}
+
+		_, err := irc.fetchTokenExpiry(context.Background(), "test-token")
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		if errors.Is(err, errTokenInvalid) || errors.Is(err, errTokenNoExpiry) {
+			t.Fatalf("err = %v, want a temporary (non-sentinel) error", err)
+		}
+	})
+
+	t.Run("the token is never logged", func(t *testing.T) {
+		var buf bytes.Buffer
+		server := newValidateServer(t, http.StatusInternalServerError, `oops`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("debug"), &buf)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		_, _ = irc.fetchTokenExpiry(context.Background(), "test-token")
+
+		if strings.Contains(buf.String(), "test-token") {
+			t.Errorf("log output contains the token: %q", buf.String())
+		}
+	})
+}
+
+func TestLookupTokenExpiryRetry(t *testing.T) {
+	t.Run("temporary failure then success sets the expiry", func(t *testing.T) {
+		server, calls := newScriptedValidateServer(t, []validateResponse{
+			{status: http.StatusInternalServerError, body: "oops"},
+			{status: http.StatusOK, body: `{"expires_in":14400}`},
+		})
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{
+			logger:                   logger,
+			tokenValidateURL:         server.URL + "/oauth2/validate",
+			tokenExpiryRetryInterval: 10 * time.Millisecond,
+		}
+		tok := &oauth2.Token{AccessToken: "test-token"}
+		irc.authMu.Lock()
+		irc.tok = tok
+		irc.authMu.Unlock()
+
+		done := irc.lookupTokenExpiry(context.Background(), tok)
+		if !waitFor(t, 2*time.Second, func() bool {
+			irc.authMu.RLock()
+			defer irc.authMu.RUnlock()
+			return irc.tok != nil && !irc.tok.Expiry.IsZero()
+		}) {
+			t.Fatal("expected the expiry to be set after a retry")
+		}
+		<-done
+		if got := atomic.LoadInt32(calls); got != 2 {
+			t.Errorf("requests = %d, want 2 (500 then 200)", got)
+		}
+	})
+
+	t.Run("token replaced mid-retry is not overwritten", func(t *testing.T) {
+		server, _ := newScriptedValidateServer(t, []validateResponse{
+			{status: http.StatusInternalServerError, body: "oops"},
+		})
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{
+			logger:                   logger,
+			tokenValidateURL:         server.URL + "/oauth2/validate",
+			tokenExpiryRetryInterval: 10 * time.Millisecond,
+		}
+		oldTok := &oauth2.Token{AccessToken: "old-token"}
+		irc.authMu.Lock()
+		irc.tok = oldTok
+		irc.authMu.Unlock()
+
+		done := irc.lookupTokenExpiry(context.Background(), oldTok)
+
+		// Let the first (failing) lookup happen, then replace the token.
+		time.Sleep(20 * time.Millisecond)
+		newTok := &oauth2.Token{AccessToken: "new-token", Expiry: time.Now().Add(time.Hour)}
+		irc.authMu.Lock()
+		irc.tok = newTok
+		irc.authMu.Unlock()
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("lookup did not stop after the token was replaced")
+		}
+
+		irc.authMu.RLock()
+		cur := irc.tok
+		irc.authMu.RUnlock()
+		if cur != newTok {
+			t.Error("expected the current token to be the replacement, not the looked-up one")
+		}
+		if cur.Expiry.IsZero() {
+			t.Error("expected the replacement token's expiry to be untouched")
+		}
+	})
+
+	t.Run("context cancel stops the lookup", func(t *testing.T) {
+		server, calls := newScriptedValidateServer(t, []validateResponse{
+			{status: http.StatusInternalServerError, body: "oops"},
+		})
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{
+			logger:                   logger,
+			tokenValidateURL:         server.URL + "/oauth2/validate",
+			tokenExpiryRetryInterval: 10 * time.Millisecond,
+		}
+		tok := &oauth2.Token{AccessToken: "test-token"}
+		irc.authMu.Lock()
+		irc.tok = tok
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := irc.lookupTokenExpiry(ctx, tok)
+
+		// Let a couple of retries happen, then cancel.
+		time.Sleep(30 * time.Millisecond)
+		before := atomic.LoadInt32(calls)
+		cancel()
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("lookup did not stop after context cancel")
+		}
+
+		// Give an in-flight request a moment, then confirm no further requests.
+		time.Sleep(30 * time.Millisecond)
+		if after := atomic.LoadInt32(calls); after > before+1 {
+			t.Errorf("expected no further requests after cancel, got %d (was %d)", after, before)
+		}
+	})
+
+	t.Run("expires_in 0 makes exactly one request", func(t *testing.T) {
+		server, calls := newScriptedValidateServer(t, []validateResponse{
+			{status: http.StatusOK, body: `{"expires_in":0}`},
+		})
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{
+			logger:                   logger,
+			tokenValidateURL:         server.URL + "/oauth2/validate",
+			tokenExpiryRetryInterval: 10 * time.Millisecond,
+		}
+		tok := &oauth2.Token{AccessToken: "test-token"}
+		irc.authMu.Lock()
+		irc.tok = tok
+		irc.authMu.Unlock()
+
+		done := irc.lookupTokenExpiry(context.Background(), tok)
+		<-done
+
+		// Wait a bit to ensure no retry happens.
+		time.Sleep(50 * time.Millisecond)
+		if got := atomic.LoadInt32(calls); got != 1 {
+			t.Errorf("requests = %d, want exactly 1 (expires_in 0 is final)", got)
+		}
+		irc.authMu.RLock()
+		expiry := irc.tok.Expiry
+		irc.authMu.RUnlock()
+		if !expiry.IsZero() {
+			t.Errorf("expected no expiry to be set, got %v", expiry)
+		}
+	})
+}
+
+func TestAuthTwitchEnvToken(t *testing.T) {
+	t.Run("valid token gets its expiry from validate", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusOK, `{"access_token":"test-token","expires_in":14400}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		t.Setenv("TWITCH_TOKEN", "test-token")
+		t.Setenv("TWITCH_REFRESH_TOKEN", "")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if err := irc.AuthTwitch(ctx); err != nil {
+			t.Fatalf("AuthTwitch: %v", err)
+		}
+		if got := irc.accessToken(); got != "test-token" {
+			t.Errorf("accessToken = %q, want %q", got, "test-token")
+		}
+		// The expiry is filled in by the background lookup.
+		if !waitFor(t, 2*time.Second, func() bool {
+			irc.authMu.RLock()
+			defer irc.authMu.RUnlock()
+			return irc.tok != nil && !irc.tok.Expiry.IsZero()
+		}) {
+			t.Fatal("expected the token expiry to be set")
+		}
+		irc.authMu.RLock()
+		expiry := irc.tok.Expiry
+		irc.authMu.RUnlock()
+		if !expiry.After(time.Now().Add(3 * time.Hour)) {
+			t.Errorf("expiry = %v, want about 4 hours from now", expiry)
+		}
+	})
+
+	t.Run("401 marks the token as expired without failing startup", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusUnauthorized, `{"error":"invalid_token"}`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		t.Setenv("TWITCH_TOKEN", "test-token")
+		t.Setenv("TWITCH_REFRESH_TOKEN", "")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if err := irc.AuthTwitch(ctx); err != nil {
+			t.Fatalf("startup behaviour must stay the same: %v", err)
+		}
+		if got := irc.accessToken(); got != "test-token" {
+			t.Errorf("accessToken = %q, want %q", got, "test-token")
+		}
+		if !waitFor(t, 2*time.Second, func() bool {
+			return irc.GetAuthHealth().IsExpired
+		}) {
+			t.Error("expected the rejected token to be reported expired")
+		}
+	})
+
+	t.Run("validate failure leaves the expiry unknown", func(t *testing.T) {
+		server := newValidateServer(t, http.StatusInternalServerError, `oops`, 0)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, tokenValidateURL: server.URL + "/oauth2/validate"}
+
+		t.Setenv("TWITCH_TOKEN", "test-token")
+		t.Setenv("TWITCH_REFRESH_TOKEN", "")
+
+		// The lookup keeps retrying on a temporary failure; cancel stops it.
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if err := irc.AuthTwitch(ctx); err != nil {
+			t.Fatalf("AuthTwitch: %v", err)
+		}
+		health := irc.GetAuthHealth()
+		if health.IsExpired {
+			t.Error("expected an unknown expiry to be reported not expired")
+		}
+		if health.HoursUntilExpiry != 0 {
+			t.Errorf("HoursUntilExpiry = %v, want 0", health.HoursUntilExpiry)
+		}
+	})
+}
+
 func TestSignInFlowNeverLogsSecrets(t *testing.T) {
 	var buf bytes.Buffer
 	logger := logging.NewLogger(logging.LogLevel("debug"), &buf)

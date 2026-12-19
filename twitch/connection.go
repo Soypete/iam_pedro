@@ -24,23 +24,26 @@ const peteTwitchChannel = "soypetetech"
 
 // IRC Connection to the twitch IRC server.
 type IRC struct {
-	db                  database.ChatResponseWriter
-	modDB               database.ModActionWriter
-	modelName           string
-	wg                  *sync.WaitGroup
-	Client              *v2.Client
-	tok                 *oauth2.Token
-	tokenRefreshTime    time.Time    // Time when the token was last refreshed
-	authMu              sync.RWMutex // guards tok, tokenRefreshTime, oauthState, oauthConf, pendingSignin
-	llm                 ai.Chatter
-	oauthState          string
-	oauthConf           *oauth2.Config
-	pendingSignin       *pendingSignin
-	startCallbackServer func()
-	sendAuthURL         func(authURL string)
-	handlerOnce         sync.Once
-	logger              *logging.Logger
-	asyncResponseCh     chan types.TwitchMessage
+	db                       database.ChatResponseWriter
+	modDB                    database.ModActionWriter
+	modelName                string
+	wg                       *sync.WaitGroup
+	Client                   *v2.Client
+	tok                      *oauth2.Token
+	tokenRefreshTime         time.Time    // Time when the token was last refreshed
+	authMu                   sync.RWMutex // guards tok, tokenRefreshTime, oauthState, oauthConf, pendingSignin
+	llm                      ai.Chatter
+	oauthState               string
+	oauthConf                *oauth2.Config
+	pendingSignin            *pendingSignin
+	tokenValidateURL         string        // Twitch token validate endpoint; default when empty
+	tokenValidateClient      *http.Client  // validate HTTP client; nil means a 5 s timeout
+	tokenExpiryRetryInterval time.Duration // expiry-lookup retry interval; default when <= 0
+	startCallbackServer      func()
+	sendAuthURL              func(authURL string)
+	handlerOnce              sync.Once
+	logger                   *logging.Logger
+	asyncResponseCh          chan types.TwitchMessage
 
 	// Moderation system
 	modMonitor    *moderation.Monitor

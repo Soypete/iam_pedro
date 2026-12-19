@@ -17,9 +17,9 @@ type AuthHealthResponse struct {
 	HoursUntilExpiry float64   `json:"hours_until_expiry"`
 }
 
-const tokenExpiryDuration = 12 * time.Hour
-
-// GetAuthHealth returns the current auth token health status
+// GetAuthHealth returns the current auth token health status. The expiry is
+// the token's real expiry. A token with an unknown (zero) expiry reports
+// is_expired: false and hours_until_expiry: 0 so that no expiry alert fires.
 func (irc *IRC) GetAuthHealth() AuthHealthResponse {
 	irc.authMu.RLock()
 	tok := irc.tok
@@ -27,9 +27,18 @@ func (irc *IRC) GetAuthHealth() AuthHealthResponse {
 	irc.authMu.RUnlock()
 
 	hasToken := tok != nil && tok.AccessToken != ""
-	expirationTime := refreshTime.Add(tokenExpiryDuration)
-	hoursUntilExpiry := time.Until(expirationTime).Hours()
-	isExpired := time.Now().After(expirationTime)
+
+	var expirationTime time.Time
+	var hoursUntilExpiry float64
+	var isExpired bool
+	switch {
+	case tok == nil:
+		isExpired = true
+	case hasToken && !tok.Expiry.IsZero():
+		expirationTime = tok.Expiry
+		hoursUntilExpiry = time.Until(expirationTime).Hours()
+		isExpired = time.Now().After(expirationTime)
+	}
 
 	return AuthHealthResponse{
 		HasToken:         hasToken,
