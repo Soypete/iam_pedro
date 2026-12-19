@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,6 +87,29 @@ func newTokenServer(t *testing.T, status int) *httptest.Server {
 		}
 		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
 	}))
+}
+
+// newCountingTokenServer returns a test token server plus a counter of the
+// exchange requests it received.
+func newCountingTokenServer(t *testing.T, status int) (*httptest.Server, *int32) {
+	t.Helper()
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if status == http.StatusOK {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "new-access-token",
+				"refresh_token": "new-refresh-token",
+				"token_type":    "bearer",
+				"expires_in":    57600,
+			})
+			return
+		}
+		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+	}))
+	return server, &calls
 }
 
 // stateFromURL extracts the OAuth state parameter from an authorize URL.
@@ -296,6 +321,111 @@ func TestParseAuthCode(t *testing.T) {
 		}
 		if stillPending != nil {
 			t.Error("expected the pending sign-in to be cleared after a failed exchange")
+		}
+	})
+}
+
+func TestParseAuthCodeStateHandling(t *testing.T) {
+	t.Run("no state after a completed sign-in is refused", func(t *testing.T) {
+		tokenServer, calls := newCountingTokenServer(t, http.StatusOK)
+		defer tokenServer.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(tokenServer.URL)}
+
+		authURL, err := irc.SignInLink()
+		if err != nil {
+			t.Fatalf("SignInLink: %v", err)
+		}
+		state := stateFromURL(t, authURL)
+		w := httptest.NewRecorder()
+		irc.parseAuthCode(w, httptest.NewRequest(http.MethodGet,
+			"/oauth/redirect?state="+url.QueryEscape(state)+"&code=test-code", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("setup callback status = %d, want %d", w.Code, http.StatusOK)
+		}
+
+		w = httptest.NewRecorder()
+		irc.parseAuthCode(w, httptest.NewRequest(http.MethodGet,
+			"/oauth/redirect?code=test-code", nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", w.Code, http.StatusBadRequest)
+		}
+		if got := irc.accessToken(); got != "new-access-token" {
+			t.Errorf("token changed: got %q, want %q", got, "new-access-token")
+		}
+		if c := atomic.LoadInt32(calls); c != 1 {
+			t.Errorf("exchanges = %d, want 1 (no extra exchange)", c)
+		}
+	})
+
+	t.Run("no state when no sign-in was ever started is refused", func(t *testing.T) {
+		tokenServer, calls := newCountingTokenServer(t, http.StatusOK)
+		defer tokenServer.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(tokenServer.URL)}
+
+		w := httptest.NewRecorder()
+		irc.parseAuthCode(w, httptest.NewRequest(http.MethodGet,
+			"/oauth/redirect?code=test-code", nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", w.Code, http.StatusBadRequest)
+		}
+		if got := irc.accessToken(); got != "" {
+			t.Errorf("token = %q, want empty", got)
+		}
+		if c := atomic.LoadInt32(calls); c != 0 {
+			t.Errorf("exchanges = %d, want 0", c)
+		}
+	})
+
+	t.Run("concurrent callbacks with the correct state: exactly one succeeds", func(t *testing.T) {
+		tokenServer, calls := newCountingTokenServer(t, http.StatusOK)
+		defer tokenServer.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(tokenServer.URL)}
+
+		authURL, err := irc.SignInLink()
+		if err != nil {
+			t.Fatalf("SignInLink: %v", err)
+		}
+		state := stateFromURL(t, authURL)
+
+		const n = 20
+		statuses := make([]int, n)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				w := httptest.NewRecorder()
+				irc.parseAuthCode(w, httptest.NewRequest(http.MethodGet,
+					"/oauth/redirect?state="+url.QueryEscape(state)+"&code=test-code", nil))
+				statuses[i] = w.Code
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		ok := 0
+		for i, code := range statuses {
+			switch code {
+			case http.StatusOK:
+				ok++
+			case http.StatusBadRequest:
+			default:
+				t.Errorf("callback %d: status = %d, want %d or %d", i, code, http.StatusOK, http.StatusBadRequest)
+			}
+		}
+		if ok != 1 {
+			t.Errorf("successful callbacks = %d, want exactly 1", ok)
+		}
+		if c := atomic.LoadInt32(calls); c != 1 {
+			t.Errorf("exchanges = %d, want 1", c)
+		}
+		if got := irc.accessToken(); got != "new-access-token" {
+			t.Errorf("token = %q, want %q", got, "new-access-token")
 		}
 	})
 }

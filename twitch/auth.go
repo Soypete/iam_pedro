@@ -3,6 +3,7 @@ package twitchirc
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -165,10 +166,18 @@ func (irc *IRC) parseAuthCode(w http.ResponseWriter, req *http.Request) {
 	receivedState := req.FormValue("state")
 	code := req.FormValue("code")
 
+	// Validate and consume the state in one locked section so that at most
+	// one callback can ever pass. An empty state is never valid.
 	irc.authMu.Lock()
-	expectedState := irc.oauthState
 	pending := irc.pendingSignin
 	conf := irc.oauthConf
+	valid := pending != nil &&
+		receivedState != "" &&
+		irc.oauthState != "" &&
+		subtle.ConstantTimeCompare([]byte(receivedState), []byte(irc.oauthState)) == 1
+	if valid {
+		irc.oauthState = ""
+	}
 	irc.authMu.Unlock()
 
 	if conf == nil {
@@ -176,16 +185,11 @@ func (irc *IRC) parseAuthCode(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "OAuth not configured", http.StatusInternalServerError)
 		return
 	}
-	if receivedState != expectedState {
+	if !valid {
 		irc.logger.Error("invalid oauth state")
 		http.Error(w, "Invalid OAuth state", http.StatusBadRequest)
 		return
 	}
-
-	// Consume the state so a replayed callback is refused.
-	irc.authMu.Lock()
-	irc.oauthState = ""
-	irc.authMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
