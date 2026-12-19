@@ -1,0 +1,13 @@
+# /healthz and /metrics for Prometheus and the keep-alive bot.
+apiVersion: v1
+kind: Service
+metadata:
+  name: clef-moderator
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "clef.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "clef.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.healthPort }}
+      targetPort: http

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "_note": "Copy to bot.json (ignored by git) and replace the placeholder ids with your TEST server's ids. The bot token never goes here: set DISCORD_BOT_TOKEN in your shell.",
+  "guild_id": "111111111111111111",
+  "watch_channels": {
+    "222222222222222222": "local LLMs: running models with llama.cpp, model downloads, GPU setup and prompts"
+  },
+  "review_channel_id": "333333333333333333",
+  "owner_user_id": "444444444444444444",
+  "min_length": 8,
+  "max_queue": 1000,
+  "database": "moderator.db",
+  "retention_days": 30,
+  "scoring": {
+    "interval_s": 600,
+    "max_jobs_per_window": 200
+  },
+  "safety": {
+    "remind_after_s": 3600,
+    "max_reminders": 2
+  },
+  "disclosures": {
+    "222222222222222222": "2026-11-20"
+  }
+}

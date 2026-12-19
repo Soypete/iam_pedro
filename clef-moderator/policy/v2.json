@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "_note": "Starting values, to be tuned with real scores in the Measure it chapter. They are ours, not from a source.",
+  "categories": {
+    "spam":       {"question": "spam",       "likely": 0.85, "needs_human": 0.50},
+    "scam":       {"question": "scam",       "likely": 0.85, "needs_human": 0.50},
+    "harassment": {"question": "harassment", "likely": 0.85, "needs_human": 0.50},
+    "hate":       {"question": "hate",       "likely": 0.85, "needs_human": 0.50},
+    "nsfw":       {"question": "nsfw",       "likely": 0.85, "needs_human": 0.50},
+    "self_harm":  {"question": "self_harm",  "likely": 0.85, "needs_human": 0.30}
+  },
+  "off_topic": {"question": "topic", "option": "off_topic", "needs_human": 0.85},
+  "severity":  {"question": "severity", "needs_human": 2.0}
+}

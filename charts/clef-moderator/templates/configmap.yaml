@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clef-moderator-config
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "clef.labels" . | nindent 4 }}
+data:
+  bot.json: |
+    {{- $cfg := dict
+        "version" 1
+        "guild_id" (required "discord.guildId is required" .Values.discord.guildId | toString)
+        "review_channel_id" (required "discord.reviewChannelId is required" .Values.discord.reviewChannelId | toString)
+        "owner_user_id" (required "discord.ownerUserId is required" .Values.discord.ownerUserId | toString)
+        "watch_channels" (required "discord.watchChannels is required" .Values.discord.watchChannels)
+        "disclosures" .Values.discord.disclosures
+        "database" "/data/moderator.db"
+        "retention_days" (int .Values.retentionDays)
+        "health_port" (int .Values.healthPort)
+        "scoring" (dict "interval_s" (int .Values.scoring.intervalS) "max_jobs_per_window" (int .Values.scoring.maxJobsPerWindow))
+        "actions" (dict "enabled" .Values.actions.enabled "rules_url" .Values.actions.rulesUrl)
+    }}
+    {{- with .Values.discord.testBotAuthors }}
+    {{- $_ := set $cfg "test_bot_authors" (toStrings .) }}
+    {{- end }}
+    {{- $cfg | toPrettyJson | nindent 4 }}
