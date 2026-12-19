@@ -79,10 +79,18 @@ func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName 
 	}
 
 	// The callback server is started at most once, when a sign-in is started.
+	// It uses its own mux serving only /oauth/redirect — never the default
+	// mux, which also exposes pprof, metrics and the health endpoints.
 	irc.startCallbackServer = func() {
-		http.HandleFunc("/oauth/redirect", irc.parseAuthCode)
+		server := &http.Server{
+			Addr:              ":3000",
+			Handler:           irc.callbackServerHandler(),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
 		go func() {
-			_ = http.ListenAndServe(":3000", nil)
+			if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				irc.logger.Error("oauth callback server stopped", "error", err.Error())
+			}
 		}()
 	}
 
@@ -106,6 +114,15 @@ func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName 
 	}
 
 	return irc, nil
+}
+
+// callbackServerHandler builds the HTTP handler for the :3000 OAuth callback
+// server. It serves only /oauth/redirect; every other path 404s. It must not
+// use http.DefaultServeMux, which also exposes pprof, metrics and health.
+func (irc *IRC) callbackServerHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/oauth/redirect", irc.parseAuthCode)
+	return mux
 }
 
 // setupModeration initializes the moderation system

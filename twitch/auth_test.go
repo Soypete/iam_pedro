@@ -491,6 +491,48 @@ func TestParseAuthCodeStateHandling(t *testing.T) {
 	})
 }
 
+func TestCallbackServerHandler(t *testing.T) {
+	tokenServer := newTokenServer(t, http.StatusOK)
+	defer tokenServer.Close()
+	logger := logging.NewLogger(logging.LogLevel("error"), nil)
+	irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(tokenServer.URL)}
+	handler := irc.callbackServerHandler()
+
+	t.Run("/oauth/redirect reaches parseAuthCode", func(t *testing.T) {
+		authURL, err := irc.SignInLink()
+		if err != nil {
+			t.Fatalf("SignInLink: %v", err)
+		}
+		state := stateFromURL(t, authURL)
+
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+			"/oauth/redirect?state="+url.QueryEscape(state)+"&code=test-code", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+		}
+		if got := irc.accessToken(); got != "new-access-token" {
+			t.Errorf("accessToken = %q, want %q", got, "new-access-token")
+		}
+	})
+
+	for _, path := range []string{
+		"/healthz",
+		"/healthz/auth",
+		"/auth/signin-link",
+		"/metrics",
+		"/debug/pprof/",
+	} {
+		t.Run("404 for "+path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			if w.Code != http.StatusNotFound {
+				t.Errorf("status = %d, want %d", w.Code, http.StatusNotFound)
+			}
+		})
+	}
+}
+
 func TestAuthTwitchInteractiveFlow(t *testing.T) {
 	tokenServer := newTokenServer(t, http.StatusOK)
 	defer tokenServer.Close()
