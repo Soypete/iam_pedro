@@ -130,6 +130,12 @@ func (s *Server) RegisterAuthHealthHandler(handler http.HandlerFunc) {
 	http.HandleFunc("/healthz/auth", handler)
 }
 
+// RegisterSignInLinkHandler registers the sign-in link endpoint. The ingress
+// exposes /healthz* to the tailnet, so this path must stay outside that prefix.
+func (s *Server) RegisterSignInLinkHandler(handler http.HandlerFunc) {
+	http.HandleFunc("/auth/signin-link", handler)
+}
+
 // healthzHandler returns a simple health check response
 func healthzHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)

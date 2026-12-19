@@ -2,6 +2,7 @@ package twitchirc
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -23,20 +24,23 @@ const peteTwitchChannel = "soypetetech"
 
 // IRC Connection to the twitch IRC server.
 type IRC struct {
-	db               database.ChatResponseWriter
-	modDB            database.ModActionWriter
-	modelName        string
-	wg               *sync.WaitGroup
-	Client           *v2.Client
-	tok              *oauth2.Token
-	tokenRefreshTime time.Time // Time when the token was last refreshed
-	llm              ai.Chatter
-	authCode         string
-	oauthState       string
-	oauthConf        *oauth2.Config
-	handlerOnce      sync.Once
-	logger           *logging.Logger
-	asyncResponseCh  chan types.TwitchMessage
+	db                  database.ChatResponseWriter
+	modDB               database.ModActionWriter
+	modelName           string
+	wg                  *sync.WaitGroup
+	Client              *v2.Client
+	tok                 *oauth2.Token
+	tokenRefreshTime    time.Time    // Time when the token was last refreshed
+	authMu              sync.RWMutex // guards tok, tokenRefreshTime, oauthState, oauthConf, pendingSignin
+	llm                 ai.Chatter
+	oauthState          string
+	oauthConf           *oauth2.Config
+	pendingSignin       *pendingSignin
+	startCallbackServer func()
+	sendAuthURL         func(authURL string)
+	handlerOnce         sync.Once
+	logger              *logging.Logger
+	asyncResponseCh     chan types.TwitchMessage
 
 	// Moderation system
 	modMonitor    *moderation.Monitor
@@ -74,6 +78,22 @@ func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName 
 		modConfig:       modConfig,
 	}
 
+	// The callback server is started at most once, when a sign-in is started.
+	// It uses its own mux serving only /oauth/redirect — never the default
+	// mux, which also exposes pprof, metrics and the health endpoints.
+	irc.startCallbackServer = func() {
+		server := &http.Server{
+			Addr:              ":3000",
+			Handler:           irc.callbackServerHandler(),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() {
+			if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				irc.logger.Error("oauth callback server stopped", "error", err.Error())
+			}
+		}()
+	}
+
 	// using a separate context here because it needs human interaction
 	ctx := context.Background()
 	err := irc.AuthTwitch(ctx)
@@ -96,6 +116,15 @@ func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName 
 	return irc, nil
 }
 
+// callbackServerHandler builds the HTTP handler for the :3000 OAuth callback
+// server. It serves only /oauth/redirect; every other path 404s. It must not
+// use http.DefaultServeMux, which also exposes pprof, metrics and health.
+func (irc *IRC) callbackServerHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/oauth/redirect", irc.parseAuthCode)
+	return mux
+}
+
 // setupModeration initializes the moderation system
 func (irc *IRC) setupModeration(ctx context.Context) error {
 	clientID := os.Getenv("TWITCH_ID")
@@ -104,7 +133,7 @@ func (irc *IRC) setupModeration(ctx context.Context) error {
 	}
 
 	// Get broadcaster and moderator IDs
-	irc.helixClient = helix.NewClient(clientID, irc.tok.AccessToken, "", "", irc.logger)
+	irc.helixClient = helix.NewClient(clientID, irc.accessToken(), "", "", irc.logger)
 
 	// Get the bot's user ID (moderator ID)
 	botUserID, err := irc.helixClient.GetUserIDByLogin(ctx, "pedro_el_asistente")
@@ -125,7 +154,7 @@ func (irc *IRC) setupModeration(ctx context.Context) error {
 	irc.broadcasterID = broadcasterID
 
 	// Update helix client with proper IDs
-	irc.helixClient = helix.NewClient(clientID, irc.tok.AccessToken, broadcasterID, botUserID, irc.logger)
+	irc.helixClient = helix.NewClient(clientID, irc.accessToken(), broadcasterID, botUserID, irc.logger)
 
 	irc.logger.Info("moderation system initialized",
 		"broadcasterID", broadcasterID,
@@ -152,7 +181,7 @@ func (irc *IRC) GetAsyncResponseChannel() chan<- types.TwitchMessage {
 // connectIRC gets the auth and connects to the twitch IRC server for channel.
 func (irc *IRC) ConnectIRC(ctx context.Context, wg *sync.WaitGroup) error {
 	irc.logger.Info("connecting to twitch IRC")
-	c := v2.NewClient(peteTwitchChannel, "oauth:"+irc.tok.AccessToken)
+	c := v2.NewClient(peteTwitchChannel, "oauth:"+irc.accessToken())
 	c.Join(peteTwitchChannel)
 	c.OnConnect(func() {
 		metrics.TwitchConnectionCount.Add(1)

@@ -134,6 +134,10 @@ func main() {
 	server.RegisterAuthHealthHandler(irc.AuthHealthHandler())
 	logger.Debug("auth health endpoint registered at /healthz/auth")
 
+	// Register sign-in link endpoint
+	server.RegisterSignInLinkHandler(irc.SignInLinkHandler())
+	logger.Debug("sign-in link endpoint registered at /auth/signin-link")
+
 	signal.Notify(stop, os.Interrupt)
 	logger.Info("Press Ctrl+C to exit")
 

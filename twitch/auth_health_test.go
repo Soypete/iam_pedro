@@ -224,6 +224,97 @@ func TestAuthHealthResponse200Status(t *testing.T) {
 	}
 }
 
+func TestSignInLinkHandler(t *testing.T) {
+	newTestIRC := func(t *testing.T) *IRC {
+		t.Helper()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		return &IRC{logger: logger, oauthConf: newTestOAuthConf("https://example.invalid/token")}
+	}
+
+	t.Run("GET is refused with an Allow header", func(t *testing.T) {
+		irc := newTestIRC(t)
+		handler := irc.SignInLinkHandler()
+
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodGet, "/auth/signin-link", nil))
+
+		if w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("status = %d, want %d", w.Code, http.StatusMethodNotAllowed)
+		}
+		if allow := w.Header().Get("Allow"); allow != http.MethodPost {
+			t.Errorf("Allow = %q, want %q", allow, http.MethodPost)
+		}
+		if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", cc)
+		}
+	})
+
+	t.Run("POST returns the sign-in URL", func(t *testing.T) {
+		irc := newTestIRC(t)
+		handler := irc.SignInLinkHandler()
+
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodPost, "/auth/signin-link", nil))
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+		}
+		if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", cc)
+		}
+		var resp SignInLinkResponse
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatalf("failed to decode response: %v", err)
+		}
+		if resp.OAuthURL == "" {
+			t.Error("expected a non-empty oauth_url")
+		}
+	})
+
+	t.Run("second POST within a minute is rate limited", func(t *testing.T) {
+		irc := newTestIRC(t)
+		handler := irc.SignInLinkHandler()
+
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodPost, "/auth/signin-link", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("first POST status = %d, want %d", w.Code, http.StatusOK)
+		}
+
+		w = httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodPost, "/auth/signin-link", nil))
+		if w.Code != http.StatusTooManyRequests {
+			t.Fatalf("second POST status = %d, want %d", w.Code, http.StatusTooManyRequests)
+		}
+		if ra := w.Header().Get("Retry-After"); ra == "" {
+			t.Error("expected a Retry-After header on rate limit")
+		}
+	})
+
+	t.Run("same URL while pending", func(t *testing.T) {
+		irc := newTestIRC(t)
+		handler := irc.SignInLinkHandler()
+
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodPost, "/auth/signin-link", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+		}
+		var resp SignInLinkResponse
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatalf("failed to decode response: %v", err)
+		}
+
+		direct, err := irc.SignInLink()
+		if err != nil {
+			t.Fatalf("SignInLink: %v", err)
+		}
+		if direct != resp.OAuthURL {
+			t.Error("expected the same URL while a sign-in is pending")
+		}
+	})
+}
+
 func TestAuthHealthResponseFailure(t *testing.T) {
 	logger := logging.NewLogger(logging.LogLevel("error"), nil)
 	irc := &IRC{
