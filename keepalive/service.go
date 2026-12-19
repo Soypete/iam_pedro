@@ -29,6 +29,10 @@ type AuthHealthResponse struct {
 	HoursUntilExpiry float64   `json:"hours_until_expiry"`
 }
 
+// authExpiryWarningWindow is how far ahead of expiry the keepalive warns
+// that a token will expire.
+const authExpiryWarningWindow = time.Hour
+
 // ServiceState tracks the state of a monitored service
 type ServiceState struct {
 	Name                string
@@ -319,8 +323,9 @@ func (kas *KeepAliveService) checkAuthHealth(ctx context.Context, state *Service
 		return
 	}
 
-	// Alert if token will expire within 12 hours
-	if authHealth.HoursUntilExpiry <= 12 && authHealth.HoursUntilExpiry > 0 {
+	// Alert if the token will expire within the warning window. An unknown
+	// expiry reports 0 hours and is not expired, so it never alerts here.
+	if authHealth.HoursUntilExpiry > 0 && authHealth.HoursUntilExpiry <= authExpiryWarningWindow.Hours() {
 		state.mu.Lock()
 		// Only alert once per hour
 		shouldAlert := time.Since(state.LastAuthAlertTime) >= kas.alertInterval
