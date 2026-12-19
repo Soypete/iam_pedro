@@ -47,3 +47,11 @@ Selector labels
 app.kubernetes.io/name: {{ include "pedro-bots.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
+
+{{/*
+Name of the Secret holding the bots' credentials: an existing Secret when
+secrets.existingSecret is set, otherwise the one this chart renders.
+*/}}
+{{- define "pedro-bots.secretName" -}}
+{{- .Values.secrets.existingSecret | default (printf "%s-secrets" (include "pedro-bots.fullname" .)) -}}
+{{- end }}

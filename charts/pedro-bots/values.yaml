@@ -29,14 +29,18 @@ twitchBot:
       value: "qwen3.8-27b"
     - name: LLAMA_CPP_PATH
       value: "http://100.93.195.29:8000"
-    - name: POSTGRES_URL
-      value: "postgres://postgres:password@postgres.chatbot.svc.cluster.local:5432/postgres?sslmode=disable"
     - name: OAUTH_REDIRECT_HOST
       value: "chatbot-pedro-twitch-auth-ingress.tail6fbc5.ts.net"
   # Disable failing embed sidecar - use existing pedro-embeddings service instead
   embedSidecar:
     enabled: false
   args: []
+  # Extra environment variables read from the credentials Secret.
+  #   - name: DISCORD_SECRET
+  #     key: DISCORD_SECRET
+  secretEnv: []
+  # Overrides the top-level nodeSelector for this bot.
+  nodeSelector: {}
   resources:
       requests:
         cpu: "250m"
@@ -65,13 +69,19 @@ keepalive:
       value: "60"
     - name: ALERT_INTERVAL
       value: "3600"
+  # Overrides the top-level nodeSelector for this bot.
+  nodeSelector: {}
 
-# Secrets populated by deploy.sh via 1Password CLI
+# Credentials. Never commit real values here: this repository is public.
+# Either set existingSecret to a Secret created outside the chart (with keys
+# twitchId, twitchSecret, twitchToken, postgresUrl, DISCORD_SECRET, ...), or
+# pass the values at install time from a file kept out of git.
 secrets:
-  twitchId: "lntr8hv9u20824hlfp2sztalbp6vg6"
-  twitchSecret: "qku834bai2n47ik62nkh6mcgi9fxeq"
+  existingSecret: ""
+  twitchId: ""
+  twitchSecret: ""
   # twitchToken: ""  # Removed to trigger OAuth flow for user token
-  postgresUrl: "postgres://postgres:password@postgres.chatbot.svc.cluster.local:5432/postgres?sslmode=disable"
+  postgresUrl: ""
   postgresVectorUrl: ""
   discordSecret: ""
   discordClientId: ""
