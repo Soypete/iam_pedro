@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -476,6 +477,89 @@ func TestAuthTwitchInteractiveFlow(t *testing.T) {
 	if got := irc.accessToken(); got != "new-access-token" {
 		t.Errorf("accessToken = %q, want %q", got, "new-access-token")
 	}
+}
+
+func TestAuthTwitchSignInFailure(t *testing.T) {
+	t.Run("failed sign-in before waiting returns an error", func(t *testing.T) {
+		tokenServer := newTokenServer(t, http.StatusBadRequest)
+		defer tokenServer.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{
+			logger:    logger,
+			oauthConf: newTestOAuthConf(tokenServer.URL),
+			tok:       &oauth2.Token{AccessToken: "old-access-token"},
+		}
+
+		t.Setenv("TWITCH_TOKEN", "")
+		t.Setenv("TWITCH_REFRESH_TOKEN", "")
+		t.Setenv("DISCORD_SECRET", "")
+
+		// The Discord post runs the failing callback synchronously, so the
+		// sign-in fails before AuthTwitch starts waiting.
+		irc.sendAuthURL = func(authURL string) {
+			state := stateFromURL(t, authURL)
+			w := httptest.NewRecorder()
+			irc.parseAuthCode(w, httptest.NewRequest(http.MethodGet,
+				"/oauth/redirect?state="+url.QueryEscape(state)+"&code=test-code", nil))
+			if w.Code != http.StatusInternalServerError {
+				t.Errorf("callback status = %d, want %d", w.Code, http.StatusInternalServerError)
+			}
+		}
+
+		err := irc.AuthTwitch(context.Background())
+		if err == nil {
+			t.Fatal("AuthTwitch returned nil after a failed sign-in, want an error")
+		}
+	})
+
+	t.Run("cancelled context stops the wait and returns ctx.Err()", func(t *testing.T) {
+		tokenServer := newTokenServer(t, http.StatusOK)
+		defer tokenServer.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{
+			logger:    logger,
+			oauthConf: newTestOAuthConf(tokenServer.URL),
+			tok:       &oauth2.Token{AccessToken: "old-access-token"},
+		}
+
+		t.Setenv("TWITCH_TOKEN", "")
+		t.Setenv("TWITCH_REFRESH_TOKEN", "")
+		t.Setenv("DISCORD_SECRET", "")
+
+		// No callback runs, so the sign-in stays pending.
+		irc.sendAuthURL = func(authURL string) {}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		errCh := make(chan error, 1)
+		go func() { errCh <- irc.AuthTwitch(ctx) }()
+
+		// Wait until AuthTwitch has started the sign-in and is waiting on it.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			irc.authMu.RLock()
+			pending := irc.pendingSignin
+			irc.authMu.RUnlock()
+			if pending != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		cancel()
+
+		select {
+		case err := <-errCh:
+			if err == nil {
+				t.Fatal("AuthTwitch returned nil after ctx cancel, want ctx.Err()")
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("AuthTwitch error = %v, want context.Canceled", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("AuthTwitch did not return after ctx cancel")
+		}
+	})
 }
 
 func TestSignInFlowNeverLogsSecrets(t *testing.T) {

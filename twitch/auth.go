@@ -106,11 +106,11 @@ func (irc *IRC) accessToken() string {
 	return irc.tok.AccessToken
 }
 
-// SignInLink returns the URL of the pending sign-in, or starts a new sign-in
-// if none is pending. Starting a sign-in registers the callback server (once),
+// startOrGetPendingSignin returns the pending sign-in, starting a new one if
+// none is pending. Starting a sign-in registers the callback server (once),
 // generates and stores a new OAuth state, and builds the authorize URL.
-// Asking again while a sign-in is pending returns the same URL.
-func (irc *IRC) SignInLink() (string, error) {
+// Asking again while a sign-in is pending returns the same pending sign-in.
+func (irc *IRC) startOrGetPendingSignin() (*pendingSignin, error) {
 	irc.authMu.Lock()
 	defer irc.authMu.Unlock()
 
@@ -118,7 +118,7 @@ func (irc *IRC) SignInLink() (string, error) {
 		irc.oauthConf = irc.newOAuthConf()
 	}
 	if irc.pendingSignin != nil {
-		return irc.pendingSignin.authURL, nil
+		return irc.pendingSignin, nil
 	}
 
 	if irc.startCallbackServer != nil {
@@ -127,15 +127,27 @@ func (irc *IRC) SignInLink() (string, error) {
 
 	state, err := generateStateString()
 	if err != nil {
-		return "", fmt.Errorf("failed to generate oauth state: %w", err)
+		return nil, fmt.Errorf("failed to generate oauth state: %w", err)
 	}
 	irc.oauthState = state
 	authURL := irc.oauthConf.AuthCodeURL(state, oauth2.AccessTypeOffline)
-	irc.pendingSignin = &pendingSignin{
+	pending := &pendingSignin{
 		authURL: authURL,
 		done:    make(chan struct{}),
 	}
-	return authURL, nil
+	irc.pendingSignin = pending
+	return pending, nil
+}
+
+// SignInLink returns the URL of the pending sign-in, or starts a new sign-in
+// if none is pending. Asking again while a sign-in is pending returns the
+// same URL.
+func (irc *IRC) SignInLink() (string, error) {
+	pending, err := irc.startOrGetPendingSignin()
+	if err != nil {
+		return "", err
+	}
+	return pending.authURL, nil
 }
 
 // completeSignin records the outcome of a pending sign-in and signals its waiter.
@@ -290,36 +302,24 @@ func (irc *IRC) AuthTwitch(ctx context.Context) error {
 	// No env-based token available — run interactive OAuth flow.
 	irc.logger.Info("initiating interactive OAuth flow")
 
-	authURL, err := irc.SignInLink()
+	pending, err := irc.startOrGetPendingSignin()
 	if err != nil {
 		return err
 	}
-	irc.sendDiscordAuthURL(authURL)
+	send := irc.sendAuthURL
+	if send == nil {
+		send = irc.sendDiscordAuthURL
+	}
+	send(pending.authURL)
 
-	irc.authMu.Lock()
-	pending := irc.pendingSignin
-	tok := irc.tok
-	irc.authMu.Unlock()
-	if pending == nil {
-		// The callback already finished before we started waiting.
-		if tok != nil {
-			irc.logger.Info("token received successfully")
-			return nil
-		}
-		return fmt.Errorf("sign-in completed without a token")
+	select {
+	case <-pending.done:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 
-	<-pending.done
-
-	irc.authMu.Lock()
-	signErr := pending.err
-	tok = irc.tok
-	irc.authMu.Unlock()
-	if signErr != nil {
-		return signErr
-	}
-	if tok == nil {
-		return fmt.Errorf("no token after sign-in")
+	if pending.err != nil {
+		return pending.err
 	}
 	irc.logger.Info("token received successfully")
 	return nil

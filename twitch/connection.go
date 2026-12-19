@@ -37,6 +37,7 @@ type IRC struct {
 	oauthConf           *oauth2.Config
 	pendingSignin       *pendingSignin
 	startCallbackServer func()
+	sendAuthURL         func(authURL string)
 	handlerOnce         sync.Once
 	logger              *logging.Logger
 	asyncResponseCh     chan types.TwitchMessage
