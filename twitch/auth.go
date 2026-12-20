@@ -235,25 +235,84 @@ func (irc *IRC) parseAuthCode(w http.ResponseWriter, req *http.Request) {
 	_, _ = w.Write([]byte("OK"))
 }
 
-// tryRefreshToken uses the stored refresh token to silently obtain a new access token.
+// errRefreshRejected indicates that Twitch rejected the refresh token
+// (HTTP 400 or 401 from the token endpoint). The refresh token is unusable.
+var errRefreshRejected = errors.New("twitch rejected the token refresh")
+
+// refreshError converts a token-endpoint error into one that never contains
+// the raw response body. oauth2.RetrieveError.Error() prints the body, so it
+// is replaced with a status-only error; a 400 or 401 additionally carries the
+// errRefreshRejected sentinel. Other errors (network, timeout) are returned
+// as-is, as they carry no body.
+func refreshError(err error) error {
+	var re *oauth2.RetrieveError
+	if !errors.As(err, &re) {
+		return err
+	}
+	switch re.Response.StatusCode {
+	case http.StatusBadRequest, http.StatusUnauthorized:
+		return fmt.Errorf("%w: token endpoint returned status %d", errRefreshRejected, re.Response.StatusCode)
+	default:
+		return fmt.Errorf("token endpoint returned status %d", re.Response.StatusCode)
+	}
+}
+
+// tryRefreshToken forces a real refresh of the current access token using the
+// stored refresh token. It always performs a network refresh, even when the
+// current token has not yet expired, so a token that Twitch rejected before its
+// expiry is replaced rather than returned as-is.
+//
+// Refreshes are serialized with refreshMu. If the current token changed while
+// waiting for the lock (another refresh or a sign-in already ran), it returns
+// success without a second refresh. The new token is stored only if the current
+// token is still the one being refreshed, so a sign-in that finished meanwhile
+// is never overwritten. authMu is never held during the HTTP exchange, which is
+// bounded by a 10 second timeout. Tokens and raw response bodies are never
+// logged, and returned errors never contain the body.
 func (irc *IRC) tryRefreshToken(ctx context.Context) error {
-	irc.authMu.Lock()
+	irc.authMu.RLock()
 	tok := irc.tok
 	conf := irc.oauthConf
-	irc.authMu.Unlock()
+	irc.authMu.RUnlock()
 	if tok == nil || tok.RefreshToken == "" || conf == nil {
 		return fmt.Errorf("no refresh token available")
 	}
-	ts := conf.TokenSource(ctx, tok)
+
+	irc.refreshMu.Lock()
+	defer irc.refreshMu.Unlock()
+
+	// If the token changed while we waited for the lock, a refresh or sign-in
+	// already handled it; don't do a second refresh.
+	irc.authMu.RLock()
+	if irc.tok != tok {
+		irc.authMu.RUnlock()
+		return nil
+	}
+	irc.authMu.RUnlock()
+
+	// Force a real refresh: pass a token holding only the refresh token so
+	// oauth2 cannot return the old (possibly rejected) access token.
+	refreshCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ts := conf.TokenSource(refreshCtx, &oauth2.Token{RefreshToken: tok.RefreshToken})
 	newTok, err := ts.Token()
 	if err != nil {
-		return fmt.Errorf("refresh failed: %w", err)
+		irc.logger.Warn("token refresh failed")
+		return fmt.Errorf("refresh failed: %w", refreshError(err))
 	}
+
+	// Store the new token only if the current token is still the one being
+	// refreshed; a sign-in that finished meanwhile must not be overwritten.
 	irc.authMu.Lock()
-	irc.tok = newTok
-	irc.tokenRefreshTime = time.Now()
+	stored := irc.tok == tok
+	if stored {
+		irc.tok = newTok
+		irc.tokenRefreshTime = time.Now()
+	}
 	irc.authMu.Unlock()
-	irc.logger.Info("token refreshed silently")
+	if stored {
+		irc.logger.Info("token refreshed silently")
+	}
 	return nil
 }
 

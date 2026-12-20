@@ -113,6 +113,37 @@ func newCountingTokenServer(t *testing.T, status int) (*httptest.Server, *int32)
 	return server, &calls
 }
 
+// newBlockingTokenServer returns a test token server whose handler blocks
+// until release is closed, then answers with the given status and body (a
+// standard token JSON on 200). received is closed when the first request
+// arrives; the call count is recorded.
+func newBlockingTokenServer(t *testing.T, status int, body string) (*httptest.Server, *int32, <-chan struct{}, chan struct{}) {
+	t.Helper()
+	var calls int32
+	received := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if n == 1 {
+			close(received)
+		}
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if status == http.StatusOK {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "new-access-token",
+				"refresh_token": "new-refresh-token",
+				"token_type":    "bearer",
+				"expires_in":    57600,
+			})
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	return server, &calls, received, release
+}
+
 // stateFromURL extracts the OAuth state parameter from an authorize URL.
 func stateFromURL(t *testing.T, rawURL string) string {
 	t.Helper()
@@ -1100,4 +1131,178 @@ func TestSignInFlowNeverLogsSecrets(t *testing.T) {
 			t.Errorf("log output contains secret %q", secret)
 		}
 	}
+}
+
+func TestTryRefreshToken(t *testing.T) {
+	t.Run("future-expiry token gets a new access token with exactly 1 call", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusOK)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL)}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{
+			AccessToken:  "old-access-token",
+			RefreshToken: "old-refresh-token",
+			Expiry:       time.Now().Add(time.Hour),
+		}
+		irc.authMu.Unlock()
+
+		if err := irc.tryRefreshToken(context.Background()); err != nil {
+			t.Fatalf("tryRefreshToken: %v", err)
+		}
+		if got := irc.accessToken(); got != "new-access-token" {
+			t.Errorf("accessToken = %q, want %q", got, "new-access-token")
+		}
+		if c := atomic.LoadInt32(calls); c != 1 {
+			t.Errorf("refresh calls = %d, want 1", c)
+		}
+	})
+
+	t.Run("AuthTwitch with TWITCH_TOKEN and TWITCH_REFRESH_TOKEN makes 1 real refresh", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusOK)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL)}
+
+		t.Setenv("TWITCH_TOKEN", "env-access-token")
+		t.Setenv("TWITCH_REFRESH_TOKEN", "env-refresh-token")
+
+		if err := irc.AuthTwitch(context.Background()); err != nil {
+			t.Fatalf("AuthTwitch: %v", err)
+		}
+		if got := irc.accessToken(); got != "new-access-token" {
+			t.Errorf("accessToken = %q, want %q", got, "new-access-token")
+		}
+		if c := atomic.LoadInt32(calls); c != 1 {
+			t.Errorf("refresh calls = %d, want 1", c)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		status   int
+		rejected bool
+	}{
+		{name: "400 returns errRefreshRejected and keeps the old token", status: http.StatusBadRequest, rejected: true},
+		{name: "500 does not return errRefreshRejected and keeps the old token", status: http.StatusInternalServerError, rejected: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"error":"invalid_grant","error_description":"secret-body-marker"}`
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+			var buf bytes.Buffer
+			logger := logging.NewLogger(logging.LogLevel("debug"), &buf)
+			irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL)}
+			irc.authMu.Lock()
+			irc.tok = &oauth2.Token{AccessToken: "old-access-token", RefreshToken: "old-refresh-token"}
+			irc.authMu.Unlock()
+
+			err := irc.tryRefreshToken(context.Background())
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if errors.Is(err, errRefreshRejected) != tc.rejected {
+				t.Errorf("errors.Is(err, errRefreshRejected) = %v, want %v (err = %v)", errors.Is(err, errRefreshRejected), tc.rejected, err)
+			}
+			if got := irc.accessToken(); got != "old-access-token" {
+				t.Errorf("accessToken = %q, want the old token kept", got)
+			}
+			for _, s := range []string{"old-access-token", "old-refresh-token", "secret-body-marker", body} {
+				if strings.Contains(err.Error(), s) {
+					t.Errorf("error contains %q: %q", s, err.Error())
+				}
+				if strings.Contains(buf.String(), s) {
+					t.Errorf("log contains %q: %q", s, buf.String())
+				}
+			}
+		})
+	}
+
+	t.Run("token replaced mid-refresh is kept", func(t *testing.T) {
+		server, _, received, release := newBlockingTokenServer(t, http.StatusOK, "")
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL)}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{AccessToken: "old-access-token", RefreshToken: "old-refresh-token"}
+		irc.authMu.Unlock()
+
+		errCh := make(chan error, 1)
+		go func() { errCh <- irc.tryRefreshToken(context.Background()) }()
+
+		select {
+		case <-received:
+		case <-time.After(2 * time.Second):
+			t.Fatal("server did not receive the refresh request")
+		}
+
+		replacement := &oauth2.Token{AccessToken: "replacement-token", RefreshToken: "replacement-refresh"}
+		irc.authMu.Lock()
+		irc.tok = replacement
+		irc.authMu.Unlock()
+
+		close(release)
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("tryRefreshToken: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("tryRefreshToken did not return")
+		}
+
+		irc.authMu.RLock()
+		cur := irc.tok
+		irc.authMu.RUnlock()
+		if cur != replacement {
+			t.Error("expected the replacement token to be kept, not the refreshed one")
+		}
+	})
+
+	t.Run("two concurrent refreshes make 1 call in total", func(t *testing.T) {
+		server, calls, received, release := newBlockingTokenServer(t, http.StatusOK, "")
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL)}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{AccessToken: "old-access-token", RefreshToken: "old-refresh-token"}
+		irc.authMu.Unlock()
+
+		err1 := make(chan error, 1)
+		go func() { err1 <- irc.tryRefreshToken(context.Background()) }()
+
+		select {
+		case <-received:
+		case <-time.After(2 * time.Second):
+			t.Fatal("server did not receive the first refresh request")
+		}
+
+		err2 := make(chan error, 1)
+		go func() { err2 <- irc.tryRefreshToken(context.Background()) }()
+
+		time.Sleep(100 * time.Millisecond)
+		close(release)
+
+		for i, ch := range []chan error{err1, err2} {
+			select {
+			case err := <-ch:
+				if err != nil {
+					t.Fatalf("refresh %d: %v", i+1, err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("refresh %d did not return", i+1)
+			}
+		}
+
+		if c := atomic.LoadInt32(calls); c != 1 {
+			t.Errorf("refresh calls = %d, want 1", c)
+		}
+		if got := irc.accessToken(); got != "new-access-token" {
+			t.Errorf("accessToken = %q, want %q", got, "new-access-token")
+		}
+	})
 }
