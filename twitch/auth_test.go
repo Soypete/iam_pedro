@@ -67,6 +67,8 @@ func newTestOAuthConf(tokenURL string) *oauth2.Config {
 		Endpoint: oauth2.Endpoint{
 			AuthURL:  "https://id.twitch.tv/oauth2/authorize",
 			TokenURL: tokenURL,
+			// Fixed style so a 400 is not probed with a second request.
+			AuthStyle: oauth2.AuthStyleInParams,
 		},
 	}
 }
@@ -142,6 +144,35 @@ func newBlockingTokenServer(t *testing.T, status int, body string) (*httptest.Se
 		_, _ = w.Write([]byte(body))
 	}))
 	return server, &calls, received, release
+}
+
+// newScriptedTokenServer returns a test token server that returns the given
+// sequence of statuses, one per request, repeating the last once the sequence
+// is exhausted. 200 answers with a standard token JSON. It records the number
+// of requests received.
+func newScriptedTokenServer(t *testing.T, statuses []int) (*httptest.Server, *int32) {
+	t.Helper()
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		i := int(n) - 1
+		if i >= len(statuses) {
+			i = len(statuses) - 1
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(statuses[i])
+		if statuses[i] == http.StatusOK {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "new-access-token",
+				"refresh_token": "new-refresh-token",
+				"token_type":    "bearer",
+				"expires_in":    57600,
+			})
+			return
+		}
+		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+	}))
+	return server, &calls
 }
 
 // stateFromURL extracts the OAuth state parameter from an authorize URL.
@@ -1304,5 +1335,299 @@ func TestTryRefreshToken(t *testing.T) {
 		if got := irc.accessToken(); got != "new-access-token" {
 			t.Errorf("accessToken = %q, want %q", got, "new-access-token")
 		}
+	})
+}
+
+// runRefreshLoop starts the background refresh loop in a goroutine and
+// returns a channel that is closed when the loop stops.
+func runRefreshLoop(t *testing.T, irc *IRC, ctx context.Context) <-chan struct{} {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		irc.runBackgroundTokenRefresh(ctx)
+		close(done)
+	}()
+	return done
+}
+
+// stopRefreshLoop cancels ctx and waits for the loop to stop.
+func stopRefreshLoop(t *testing.T, cancel context.CancelFunc, done <-chan struct{}) {
+	t.Helper()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh loop did not stop after ctx cancel")
+	}
+}
+
+func TestBackgroundTokenRefresh(t *testing.T) {
+	const tick = 10 * time.Millisecond
+
+	t.Run("interactive-style token inside the lead time is refreshed once", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusOK)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL), tokenRefreshInterval: tick}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{
+			AccessToken:  "old-access-token",
+			RefreshToken: "old-refresh-token",
+			Expiry:       time.Now().Add(30 * time.Minute),
+		}
+		irc.tokenRefreshTime = time.Now().Add(-3*time.Hour - 30*time.Minute)
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := runRefreshLoop(t, irc, ctx)
+
+		if !waitFor(t, 2*time.Second, func() bool { return atomic.LoadInt32(calls) == 1 }) {
+			t.Fatalf("refresh calls = %d, want 1", atomic.LoadInt32(calls))
+		}
+		// The refreshed token has a 16 h lifetime, so it is not due again.
+		time.Sleep(100 * time.Millisecond)
+		if c := atomic.LoadInt32(calls); c != 1 {
+			t.Errorf("refresh calls = %d, want exactly 1", c)
+		}
+		if got := irc.accessToken(); got != "new-access-token" {
+			t.Errorf("accessToken = %q, want %q", got, "new-access-token")
+		}
+		health := irc.GetAuthHealth()
+		if health.IsExpired {
+			t.Error("expected the refreshed token to report not expired")
+		}
+		if health.LastRefreshTime.IsZero() {
+			t.Error("expected the refresh time to be set")
+		}
+		if !health.ExpirationTime.After(time.Now().Add(15 * time.Hour)) {
+			t.Errorf("ExpirationTime = %v, want about 16 h from now", health.ExpirationTime)
+		}
+		stopRefreshLoop(t, cancel, done)
+	})
+
+	t.Run("already expired token with a refresh token is refreshed", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusOK)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL), tokenRefreshInterval: tick}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{
+			AccessToken:  "old-access-token",
+			RefreshToken: "old-refresh-token",
+			Expiry:       time.Now().Add(-time.Minute),
+		}
+		irc.tokenRefreshTime = time.Now().Add(-4 * time.Hour)
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := runRefreshLoop(t, irc, ctx)
+
+		if !waitFor(t, 2*time.Second, func() bool { return atomic.LoadInt32(calls) == 1 }) {
+			t.Fatalf("refresh calls = %d, want 1", atomic.LoadInt32(calls))
+		}
+		time.Sleep(50 * time.Millisecond)
+		if c := atomic.LoadInt32(calls); c != 1 {
+			t.Errorf("refresh calls = %d, want exactly 1", c)
+		}
+		if got := irc.accessToken(); got != "new-access-token" {
+			t.Errorf("accessToken = %q, want %q", got, "new-access-token")
+		}
+		stopRefreshLoop(t, cancel, done)
+	})
+
+	t.Run("token with lots of time left makes 0 calls", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusOK)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL), tokenRefreshInterval: tick}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{
+			AccessToken:  "old-access-token",
+			RefreshToken: "old-refresh-token",
+			Expiry:       time.Now().Add(4 * time.Hour),
+		}
+		irc.tokenRefreshTime = time.Now()
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := runRefreshLoop(t, irc, ctx)
+		time.Sleep(100 * time.Millisecond)
+		if c := atomic.LoadInt32(calls); c != 0 {
+			t.Errorf("refresh calls = %d, want 0", c)
+		}
+		stopRefreshLoop(t, cancel, done)
+	})
+
+	t.Run("no refresh token makes 0 calls", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusOK)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL), tokenRefreshInterval: tick}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{AccessToken: "old-access-token", Expiry: time.Now().Add(30 * time.Minute)}
+		irc.tokenRefreshTime = time.Now().Add(-3*time.Hour - 30*time.Minute)
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := runRefreshLoop(t, irc, ctx)
+		time.Sleep(100 * time.Millisecond)
+		if c := atomic.LoadInt32(calls); c != 0 {
+			t.Errorf("refresh calls = %d, want 0", c)
+		}
+		stopRefreshLoop(t, cancel, done)
+	})
+
+	t.Run("unknown (zero) expiry makes 0 calls", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusOK)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL), tokenRefreshInterval: tick}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{AccessToken: "old-access-token", RefreshToken: "old-refresh-token"}
+		irc.tokenRefreshTime = time.Now()
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := runRefreshLoop(t, irc, ctx)
+		time.Sleep(100 * time.Millisecond)
+		if c := atomic.LoadInt32(calls); c != 0 {
+			t.Errorf("refresh calls = %d, want 0", c)
+		}
+		stopRefreshLoop(t, cancel, done)
+	})
+
+	t.Run("400 makes exactly 1 call over several ticks, then a replaced token is tried again", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusBadRequest)
+		defer server.Close()
+		var buf bytes.Buffer
+		logger := logging.NewLogger(logging.LogLevel("debug"), &buf)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL), tokenRefreshInterval: tick}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{
+			AccessToken:  "old-access-token",
+			RefreshToken: "old-refresh-token",
+			Expiry:       time.Now().Add(30 * time.Minute),
+		}
+		irc.tokenRefreshTime = time.Now().Add(-3*time.Hour - 30*time.Minute)
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := runRefreshLoop(t, irc, ctx)
+
+		// Several ticks pass; the rejected token is not retried.
+		time.Sleep(100 * time.Millisecond)
+		if c := atomic.LoadInt32(calls); c != 1 {
+			t.Fatalf("refresh calls = %d, want exactly 1 over several ticks", c)
+		}
+
+		// A replaced token is tried again.
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{
+			AccessToken:  "other-access-token",
+			RefreshToken: "other-refresh-token",
+			Expiry:       time.Now().Add(30 * time.Minute),
+		}
+		irc.authMu.Unlock()
+
+		if !waitFor(t, 2*time.Second, func() bool { return atomic.LoadInt32(calls) == 2 }) {
+			t.Fatalf("refresh calls = %d, want 2 after the token was replaced", atomic.LoadInt32(calls))
+		}
+		time.Sleep(50 * time.Millisecond)
+		if c := atomic.LoadInt32(calls); c != 2 {
+			t.Errorf("refresh calls = %d, want exactly 2", c)
+		}
+
+		stopRefreshLoop(t, cancel, done)
+		// The loop is stopped, so the log buffer can be read safely.
+		if n := strings.Count(buf.String(), "rejected the refresh token"); n != 2 {
+			t.Errorf("rejection warnings = %d, want 2 (one per rejected token)", n)
+		}
+	})
+
+	t.Run("500 is retried until it works", func(t *testing.T) {
+		server, calls := newScriptedTokenServer(t, []int{
+			http.StatusInternalServerError,
+			http.StatusInternalServerError,
+			http.StatusOK,
+		})
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL), tokenRefreshInterval: tick}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{
+			AccessToken:  "old-access-token",
+			RefreshToken: "old-refresh-token",
+			Expiry:       time.Now().Add(30 * time.Minute),
+		}
+		irc.tokenRefreshTime = time.Now().Add(-3*time.Hour - 30*time.Minute)
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := runRefreshLoop(t, irc, ctx)
+
+		// Wait for the successful refresh to be stored, not just received:
+		// the counter increments when the request arrives.
+		if !waitFor(t, 2*time.Second, func() bool { return irc.accessToken() == "new-access-token" }) {
+			t.Fatalf("accessToken = %q, want %q (calls = %d)", irc.accessToken(), "new-access-token", atomic.LoadInt32(calls))
+		}
+		if c := atomic.LoadInt32(calls); c != 3 {
+			t.Errorf("refresh calls = %d, want 3 (500, 500, 200)", c)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if c := atomic.LoadInt32(calls); c != 3 {
+			t.Errorf("refresh calls = %d, want exactly 3", c)
+		}
+		stopRefreshLoop(t, cancel, done)
+	})
+
+	t.Run("short-lived token is not refreshed in a loop", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusOK)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL), tokenRefreshInterval: tick}
+		// 100 ms lifetime: the lead time is capped at half of it (50 ms), so
+		// the refresh happens only once the token is down to 50 ms, and the
+		// refreshed token (16 h) is not due again.
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{
+			AccessToken:  "old-access-token",
+			RefreshToken: "old-refresh-token",
+			Expiry:       time.Now().Add(100 * time.Millisecond),
+		}
+		irc.tokenRefreshTime = time.Now()
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := runRefreshLoop(t, irc, ctx)
+		time.Sleep(300 * time.Millisecond)
+		if c := atomic.LoadInt32(calls); c != 1 {
+			t.Errorf("refresh calls = %d, want exactly 1", c)
+		}
+		stopRefreshLoop(t, cancel, done)
+	})
+
+	t.Run("ctx cancel stops the loop", func(t *testing.T) {
+		server, _ := newCountingTokenServer(t, http.StatusOK)
+		defer server.Close()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(server.URL), tokenRefreshInterval: tick}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{
+			AccessToken:  "old-access-token",
+			RefreshToken: "old-refresh-token",
+			Expiry:       time.Now().Add(4 * time.Hour),
+		}
+		irc.tokenRefreshTime = time.Now()
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := runRefreshLoop(t, irc, ctx)
+
+		select {
+		case <-done:
+			t.Fatal("loop stopped before ctx cancel")
+		case <-time.After(50 * time.Millisecond):
+		}
+		stopRefreshLoop(t, cancel, done)
 	})
 }

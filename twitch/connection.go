@@ -40,6 +40,7 @@ type IRC struct {
 	tokenValidateURL         string        // Twitch token validate endpoint; default when empty
 	tokenValidateClient      *http.Client  // validate HTTP client; nil means a 5 s timeout
 	tokenExpiryRetryInterval time.Duration // expiry-lookup retry interval; default when <= 0
+	tokenRefreshInterval     time.Duration // background refresh check interval; default when <= 0
 	startCallbackServer      func()
 	sendAuthURL              func(authURL string)
 	handlerOnce              sync.Once
@@ -105,6 +106,10 @@ func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName 
 		logger.Error("failed to authenticate with twitch", "error", err.Error())
 		return nil, errors.Wrap(err, "failed to authenticate with twitch")
 	}
+
+	// Refresh the token in the background before it expires so the bot does
+	// not run on an expired token.
+	irc.startBackgroundTokenRefresh(ctx)
 
 	logger.Info("authenticating with twitch IRC")
 

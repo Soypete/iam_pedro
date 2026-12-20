@@ -316,6 +316,76 @@ func (irc *IRC) tryRefreshToken(ctx context.Context) error {
 	return nil
 }
 
+// tokenRefreshLeadTime is how long before the token's expiry the background
+// refresh runs. It is longer than keepalive's 1 h warning so a successful
+// refresh lands before the warning can fire.
+const tokenRefreshLeadTime = 90 * time.Minute
+
+// defaultTokenRefreshInterval is how often the background refresh loop checks
+// the token.
+const defaultTokenRefreshInterval = time.Minute
+
+// startBackgroundTokenRefresh starts the background refresh loop in a
+// goroutine that lives for the lifetime of ctx. It is started once from
+// SetupTwitchIRCWithModeration after AuthTwitch succeeds.
+func (irc *IRC) startBackgroundTokenRefresh(ctx context.Context) {
+	go irc.runBackgroundTokenRefresh(ctx)
+}
+
+// runBackgroundTokenRefresh checks the token on every tick and refreshes it in
+// the background shortly before it expires, until ctx is done.
+func (irc *IRC) runBackgroundTokenRefresh(ctx context.Context) {
+	interval := irc.tokenRefreshInterval
+	if interval <= 0 {
+		interval = defaultTokenRefreshInterval
+	}
+	var rejected *oauth2.Token
+	for {
+		irc.refreshTokenIfDue(ctx, &rejected)
+		select {
+		case <-ctx.Done():
+			irc.logger.Debug("background token refresh loop stopped")
+			return
+		case <-time.After(interval):
+		}
+	}
+}
+
+// refreshTokenIfDue performs one background refresh when the current token has
+// a refresh token, a known expiry, and at most the lead time left to live. The
+// lead time is capped at half the token's lifetime so a short-lived token is
+// not refreshed in a loop. rejected is the token that last failed with
+// errRefreshRejected; it is not retried until irc.tok changes. A temporary
+// failure is retried on the next tick. This never starts an interactive
+// sign-in.
+func (irc *IRC) refreshTokenIfDue(ctx context.Context, rejected **oauth2.Token) {
+	irc.authMu.RLock()
+	tok := irc.tok
+	refreshTime := irc.tokenRefreshTime
+	irc.authMu.RUnlock()
+
+	if tok == nil || tok.RefreshToken == "" || tok.Expiry.IsZero() || *rejected == tok {
+		return
+	}
+
+	lead := tokenRefreshLeadTime
+	if lifetime := tok.Expiry.Sub(refreshTime); lifetime > 0 && lead > lifetime/2 {
+		lead = lifetime / 2
+	}
+	if time.Until(tok.Expiry) > lead {
+		return
+	}
+
+	if err := irc.tryRefreshToken(ctx); err != nil {
+		if errors.Is(err, errRefreshRejected) {
+			*rejected = tok
+			irc.logger.Warn("twitch rejected the refresh token; not retrying until the token changes")
+			return
+		}
+		irc.logger.Warn("background token refresh failed, will retry", "error", err.Error())
+	}
+}
+
 const defaultTokenValidateURL = "https://id.twitch.tv/oauth2/validate"
 
 // defaultTokenExpiryRetryInterval is how often the background expiry lookup
