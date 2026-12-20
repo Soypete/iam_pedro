@@ -312,6 +312,12 @@ func TestCheckAuthHealth_WarningWhenUnderAnHour(t *testing.T) {
 	if !strings.Contains(alerter.snapshot()[0], "will expire in 30 minutes") {
 		t.Errorf("expected the warning to show minutes, got %q", alerter.snapshot()[0])
 	}
+	if !strings.Contains(alerter.snapshot()[0], "It was not renewed automatically. Someone needs to sign in again.") {
+		t.Errorf("expected the warning to say it was not renewed automatically, got %q", alerter.snapshot()[0])
+	}
+	if strings.Contains(alerter.snapshot()[0], "Please refresh the token.") {
+		t.Errorf("expected the old refresh instruction to be gone, got %q", alerter.snapshot()[0])
+	}
 	if got := linkCallCount(linkCalls); got != 1 {
 		t.Errorf("expected 1 sign-in link request, got %d", got)
 	}
@@ -357,7 +363,7 @@ func TestCheckAuthHealth_LinkEndpointErrorSendsAlertWithoutLink(t *testing.T) {
 	if len(alerter.snapshot()) != 1 {
 		t.Fatalf("expected 1 alert, got %d", len(alerter.snapshot()))
 	}
-	want := fmt.Sprintf("⚠️ Auth token for %s has EXPIRED! Last refreshed: %s",
+	want := fmt.Sprintf("⚠️ Auth token for %s has EXPIRED! Last refreshed: %s. It was not renewed automatically. Someone needs to sign in again.",
 		"twitch", health.LastRefreshTime.Format(time.RFC3339))
 	if alerter.snapshot()[0] != want {
 		t.Errorf("expected the alert without a link to read exactly %q, got %q", want, alerter.snapshot()[0])

@@ -30,9 +30,12 @@ type IRC struct {
 	wg                       *sync.WaitGroup
 	Client                   *v2.Client
 	tok                      *oauth2.Token
-	tokenRefreshTime         time.Time    // Time when the token was last refreshed
-	authMu                   sync.RWMutex // guards tok, tokenRefreshTime, oauthState, oauthConf, pendingSignin
-	refreshMu                sync.Mutex   // serializes token refreshes
+	tokenRefreshTime         time.Time     // Time when the token was last refreshed
+	connectedToken           string        // access token the IRC client was built with
+	loginRejectedToken       string        // access token rejected by an IRC login
+	authMu                   sync.RWMutex  // guards tok, tokenRefreshTime, connectedToken, loginRejectedToken, oauthState, oauthConf, pendingSignin
+	refreshMu                sync.Mutex    // serializes token refreshes
+	refreshRetryBase         time.Duration // re-auth refresh backoff base; default when <= 0
 	llm                      ai.Chatter
 	oauthState               string
 	oauthConf                *oauth2.Config
@@ -190,7 +193,17 @@ func (irc *IRC) GetAsyncResponseChannel() chan<- types.TwitchMessage {
 // connectIRC gets the auth and connects to the twitch IRC server for channel.
 func (irc *IRC) ConnectIRC(ctx context.Context, wg *sync.WaitGroup) error {
 	irc.logger.Info("connecting to twitch IRC")
-	c := v2.NewClient(peteTwitchChannel, "oauth:"+irc.accessToken())
+	// Read the token once and record it: the client is built with exactly
+	// this value, so a token that was refreshed after the connect is
+	// detected on re-auth instead of being treated as rejected.
+	irc.authMu.Lock()
+	token := ""
+	if irc.tok != nil {
+		token = irc.tok.AccessToken
+	}
+	irc.connectedToken = token
+	irc.authMu.Unlock()
+	c := v2.NewClient(peteTwitchChannel, "oauth:"+token)
 	c.Join(peteTwitchChannel)
 	c.OnConnect(func() {
 		metrics.TwitchConnectionCount.Add(1)

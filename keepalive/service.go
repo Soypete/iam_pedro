@@ -30,7 +30,9 @@ type AuthHealthResponse struct {
 }
 
 // authExpiryWarningWindow is how far ahead of expiry the keepalive warns
-// that a token will expire.
+// that a token will expire. It must stay shorter than tokenRefreshLeadTime
+// in twitch/auth.go so a successful background refresh lands before the
+// warning can fire.
 const authExpiryWarningWindow = time.Hour
 
 // ServiceState tracks the state of a monitored service
@@ -307,7 +309,7 @@ func (kas *KeepAliveService) checkAuthHealth(ctx context.Context, state *Service
 		shouldAlert := time.Since(state.LastAuthAlertTime) >= kas.alertInterval
 		state.mu.Unlock()
 		if shouldAlert {
-			msg := fmt.Sprintf("⚠️ Auth token for %s has EXPIRED! Last refreshed: %s",
+			msg := fmt.Sprintf("⚠️ Auth token for %s has EXPIRED! Last refreshed: %s. It was not renewed automatically. Someone needs to sign in again.",
 				state.Name,
 				authHealth.LastRefreshTime.Format(time.RFC3339))
 			msg = kas.withSignInLink(ctx, state, msg)
@@ -332,7 +334,7 @@ func (kas *KeepAliveService) checkAuthHealth(ctx context.Context, state *Service
 		state.mu.Unlock()
 		if shouldAlert {
 			minutes := int(authHealth.HoursUntilExpiry*60 + 0.5)
-			msg := fmt.Sprintf("⚠️ Auth token for %s will expire in %d minutes (at %s). Please refresh the token.",
+			msg := fmt.Sprintf("⚠️ Auth token for %s will expire in %d minutes (at %s). It was not renewed automatically. Someone needs to sign in again.",
 				state.Name,
 				minutes,
 				authHealth.ExpirationTime.Format(time.RFC3339))

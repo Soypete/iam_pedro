@@ -1631,3 +1631,210 @@ func TestBackgroundTokenRefresh(t *testing.T) {
 		stopRefreshLoop(t, cancel, done)
 	})
 }
+
+// authTwitchWithTimeout runs AuthTwitch in a goroutine and returns its error,
+// failing the test if it does not return within 2 s.
+func authTwitchWithTimeout(t *testing.T, irc *IRC, ctx context.Context) error {
+	t.Helper()
+	errCh := make(chan error, 1)
+	go func() { errCh <- irc.AuthTwitch(ctx) }()
+	select {
+	case err := <-errCh:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("AuthTwitch did not return")
+		return nil
+	}
+}
+
+// assertNoSignin fails the test if a sign-in is pending.
+func assertNoSignin(t *testing.T, irc *IRC) {
+	t.Helper()
+	irc.authMu.RLock()
+	pending := irc.pendingSignin
+	irc.authMu.RUnlock()
+	if pending != nil {
+		t.Error("expected no sign-in to be started")
+	}
+}
+
+// waitForSignin fails the test if no sign-in is pending within 2 s.
+func waitForSignin(t *testing.T, irc *IRC) {
+	t.Helper()
+	if !waitFor(t, 2*time.Second, func() bool {
+		irc.authMu.RLock()
+		defer irc.authMu.RUnlock()
+		return irc.pendingSignin != nil
+	}) {
+		t.Fatal("expected an interactive sign-in to start")
+	}
+}
+
+func TestAuthTwitchReAuth(t *testing.T) {
+	// newReAuthIRC builds an IRC that connected with old-access-token and
+	// whose token endpoint is the given server.
+	newReAuthIRC := func(t *testing.T, serverURL string, base time.Duration) *IRC {
+		t.Helper()
+		logger := logging.NewLogger(logging.LogLevel("error"), nil)
+		irc := &IRC{logger: logger, oauthConf: newTestOAuthConf(serverURL), refreshRetryBase: base}
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{AccessToken: "old-access-token", RefreshToken: "old-refresh-token"}
+		irc.connectedToken = "old-access-token"
+		irc.authMu.Unlock()
+		return irc
+	}
+
+	t.Run("token replaced since connect returns nil without a refresh", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusInternalServerError)
+		defer server.Close()
+		irc := newReAuthIRC(t, server.URL, 10*time.Millisecond)
+		t.Setenv("DISCORD_SECRET", "")
+
+		// A background refresh replaces the token after the connect.
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{AccessToken: "newer-token", RefreshToken: "newer-refresh-token"}
+		irc.authMu.Unlock()
+
+		if err := authTwitchWithTimeout(t, irc, context.Background()); err != nil {
+			t.Fatalf("AuthTwitch: %v", err)
+		}
+		if c := atomic.LoadInt32(calls); c != 0 {
+			t.Errorf("refresh calls = %d, want 0", c)
+		}
+		assertNoSignin(t, irc)
+		if got := irc.accessToken(); got != "newer-token" {
+			t.Errorf("accessToken = %q, want the replacement kept", got)
+		}
+	})
+
+	t.Run("temporary failures are retried until the refresh succeeds", func(t *testing.T) {
+		server, calls := newScriptedTokenServer(t, []int{
+			http.StatusInternalServerError,
+			http.StatusInternalServerError,
+			http.StatusOK,
+		})
+		defer server.Close()
+		irc := newReAuthIRC(t, server.URL, 10*time.Millisecond)
+		t.Setenv("DISCORD_SECRET", "")
+
+		if err := authTwitchWithTimeout(t, irc, context.Background()); err != nil {
+			t.Fatalf("AuthTwitch: %v", err)
+		}
+		if c := atomic.LoadInt32(calls); c != 3 {
+			t.Errorf("refresh calls = %d, want 3 (500, 500, 200)", c)
+		}
+		assertNoSignin(t, irc)
+		if got := irc.accessToken(); got != "new-access-token" {
+			t.Errorf("accessToken = %q, want %q", got, "new-access-token")
+		}
+	})
+
+	t.Run("rejected refresh token starts an interactive sign-in", func(t *testing.T) {
+		server, _ := newCountingTokenServer(t, http.StatusBadRequest)
+		defer server.Close()
+		irc := newReAuthIRC(t, server.URL, 10*time.Millisecond)
+		t.Setenv("DISCORD_SECRET", "")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		errCh := make(chan error, 1)
+		go func() { errCh <- irc.AuthTwitch(ctx) }()
+
+		waitForSignin(t, irc)
+		cancel()
+		select {
+		case <-errCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("AuthTwitch did not return after ctx cancel")
+		}
+	})
+
+	t.Run("no refresh token starts an interactive sign-in", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusOK)
+		defer server.Close()
+		irc := newReAuthIRC(t, server.URL, 10*time.Millisecond)
+		t.Setenv("DISCORD_SECRET", "")
+		irc.authMu.Lock()
+		irc.tok = &oauth2.Token{AccessToken: "old-access-token"}
+		irc.authMu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		errCh := make(chan error, 1)
+		go func() { errCh <- irc.AuthTwitch(ctx) }()
+
+		waitForSignin(t, irc)
+		if c := atomic.LoadInt32(calls); c != 0 {
+			t.Errorf("refresh calls = %d, want 0", c)
+		}
+		cancel()
+		select {
+		case <-errCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("AuthTwitch did not return after ctx cancel")
+		}
+	})
+
+	t.Run("token replaced during backoff returns nil and keeps the replacement", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusInternalServerError)
+		defer server.Close()
+		irc := newReAuthIRC(t, server.URL, 50*time.Millisecond)
+		t.Setenv("DISCORD_SECRET", "")
+
+		errCh := make(chan error, 1)
+		go func() { errCh <- irc.AuthTwitch(context.Background()) }()
+
+		// Let the first (failing) refresh happen, then replace the token.
+		if !waitFor(t, 2*time.Second, func() bool { return atomic.LoadInt32(calls) >= 1 }) {
+			t.Fatal("expected the first refresh attempt")
+		}
+		replacement := &oauth2.Token{AccessToken: "replacement-token", RefreshToken: "replacement-refresh"}
+		irc.authMu.Lock()
+		irc.tok = replacement
+		irc.authMu.Unlock()
+
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("AuthTwitch: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("AuthTwitch did not return after the token was replaced")
+		}
+		irc.authMu.RLock()
+		cur := irc.tok
+		irc.authMu.RUnlock()
+		if cur != replacement {
+			t.Error("expected the replacement token to be kept")
+		}
+		assertNoSignin(t, irc)
+	})
+
+	t.Run("ctx cancel during backoff returns promptly", func(t *testing.T) {
+		server, calls := newCountingTokenServer(t, http.StatusInternalServerError)
+		defer server.Close()
+		irc := newReAuthIRC(t, server.URL, 50*time.Millisecond)
+		t.Setenv("DISCORD_SECRET", "")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- irc.AuthTwitch(ctx) }()
+
+		if !waitFor(t, 2*time.Second, func() bool { return atomic.LoadInt32(calls) >= 1 }) {
+			t.Fatal("expected the first refresh attempt")
+		}
+		start := time.Now()
+		cancel()
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("AuthTwitch error = %v, want context.Canceled", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("AuthTwitch did not return after ctx cancel")
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Errorf("AuthTwitch took %v to return after cancel, want promptly", elapsed)
+		}
+	})
+}

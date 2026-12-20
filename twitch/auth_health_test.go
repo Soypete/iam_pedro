@@ -122,6 +122,66 @@ func TestGetAuthHealth(t *testing.T) {
 	}
 }
 
+func TestGetAuthHealth_LoginRejectedToken(t *testing.T) {
+	now := time.Now()
+	logger := logging.NewLogger(logging.LogLevel("error"), nil)
+
+	t.Run("a token rejected by IRC login is expired", func(t *testing.T) {
+		irc := &IRC{
+			tok:                &oauth2.Token{AccessToken: "rejected-token"},
+			loginRejectedToken: "rejected-token",
+			logger:             logger,
+		}
+		if !irc.GetAuthHealth().IsExpired {
+			t.Error("expected a login-rejected token to be reported expired")
+		}
+	})
+
+	t.Run("a login-rejected token with a future expiry is still expired", func(t *testing.T) {
+		irc := &IRC{
+			tok: &oauth2.Token{
+				AccessToken: "rejected-token",
+				Expiry:      now.Add(2 * time.Hour),
+			},
+			loginRejectedToken: "rejected-token",
+			logger:             logger,
+		}
+		if !irc.GetAuthHealth().IsExpired {
+			t.Error("expected a login-rejected token to be reported expired despite a future expiry")
+		}
+	})
+
+	t.Run("replacing the token clears the expired flag", func(t *testing.T) {
+		irc := &IRC{
+			tok:                &oauth2.Token{AccessToken: "rejected-token"},
+			loginRejectedToken: "rejected-token",
+			logger:             logger,
+		}
+		if !irc.GetAuthHealth().IsExpired {
+			t.Fatal("expected the login-rejected token to be reported expired")
+		}
+		irc.tok = &oauth2.Token{AccessToken: "new-token", Expiry: now.Add(4 * time.Hour)}
+		if health := irc.GetAuthHealth(); health.IsExpired {
+			t.Error("expected the replaced token to be reported not expired")
+		}
+	})
+
+	t.Run("a token whose refresh was rejected is not expired", func(t *testing.T) {
+		// A rejected refresh does not set loginRejectedToken, so a token
+		// with a future expiry stays healthy.
+		irc := &IRC{
+			tok: &oauth2.Token{
+				AccessToken: "test-token",
+				Expiry:      now.Add(2 * time.Hour),
+			},
+			logger: logger,
+		}
+		if health := irc.GetAuthHealth(); health.IsExpired {
+			t.Error("expected a token with a future expiry to be reported not expired")
+		}
+	})
+}
+
 func TestAuthHealthHandler(t *testing.T) {
 	tests := []struct {
 		name               string

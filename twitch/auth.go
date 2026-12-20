@@ -239,6 +239,10 @@ func (irc *IRC) parseAuthCode(w http.ResponseWriter, req *http.Request) {
 // (HTTP 400 or 401 from the token endpoint). The refresh token is unusable.
 var errRefreshRejected = errors.New("twitch rejected the token refresh")
 
+// errNoRefreshToken indicates that there is no refresh token to refresh with.
+// The token cannot be renewed without a sign-in.
+var errNoRefreshToken = errors.New("no refresh token available")
+
 // refreshError converts a token-endpoint error into one that never contains
 // the raw response body. oauth2.RetrieveError.Error() prints the body, so it
 // is replaced with a status-only error; a 400 or 401 additionally carries the
@@ -275,7 +279,7 @@ func (irc *IRC) tryRefreshToken(ctx context.Context) error {
 	conf := irc.oauthConf
 	irc.authMu.RUnlock()
 	if tok == nil || tok.RefreshToken == "" || conf == nil {
-		return fmt.Errorf("no refresh token available")
+		return errNoRefreshToken
 	}
 
 	irc.refreshMu.Lock()
@@ -318,7 +322,9 @@ func (irc *IRC) tryRefreshToken(ctx context.Context) error {
 
 // tokenRefreshLeadTime is how long before the token's expiry the background
 // refresh runs. It is longer than keepalive's 1 h warning so a successful
-// refresh lands before the warning can fire.
+// refresh lands before the warning can fire. Tokens that live 2 h or less are
+// refreshed with a lead time capped at half their lifetime, which is shorter
+// than the warning window, so they can still warn before they are refreshed.
 const tokenRefreshLeadTime = 90 * time.Minute
 
 // defaultTokenRefreshInterval is how often the background refresh loop checks
@@ -529,6 +535,67 @@ func (irc *IRC) lookupTokenExpiry(ctx context.Context, tok *oauth2.Token) <-chan
 	return done
 }
 
+// tokenReplacedSinceConnect reports whether the current access token differs
+// from the token the IRC client was built with. An empty connectedToken means
+// the IRC never connected, so nothing was replaced.
+func (irc *IRC) tokenReplacedSinceConnect() bool {
+	irc.authMu.RLock()
+	defer irc.authMu.RUnlock()
+	if irc.connectedToken == "" {
+		return false
+	}
+	current := ""
+	if irc.tok != nil {
+		current = irc.tok.AccessToken
+	}
+	return irc.connectedToken != current
+}
+
+// defaultRefreshRetryBase is the first backoff delay when a token refresh
+// fails temporarily in the re-auth path.
+const defaultRefreshRetryBase = time.Second
+
+// maxRefreshRetryDelay caps the backoff delay in the re-auth path.
+const maxRefreshRetryDelay = time.Minute
+
+// refreshUntilUsable retries tryRefreshToken with exponential backoff (base
+// refreshRetryBase, default 1 s, doubling, capped at 1 min) until the refresh
+// succeeds, the refresh token is rejected (errRefreshRejected), no refresh
+// token is available (errNoRefreshToken), the token was replaced since the
+// IRC connected (nil), or ctx is done (ctx.Err()). Before each attempt it
+// re-checks that the token was not replaced, since a sign-in or the
+// background refresh loop may have replaced it meanwhile.
+func (irc *IRC) refreshUntilUsable(ctx context.Context) error {
+	base := irc.refreshRetryBase
+	if base <= 0 {
+		base = defaultRefreshRetryBase
+	}
+	delay := base
+	for {
+		if irc.tokenReplacedSinceConnect() {
+			irc.logger.Info("token replaced since the IRC connected; skipping refresh")
+			return nil
+		}
+		err := irc.tryRefreshToken(ctx)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, errRefreshRejected) || errors.Is(err, errNoRefreshToken) {
+			return err
+		}
+		irc.logger.Warn("token refresh failed, retrying", "error", err.Error(), "retry_in", delay.String())
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		delay *= 2
+		if delay > maxRefreshRetryDelay {
+			delay = maxRefreshRetryDelay
+		}
+	}
+}
+
 // AuthTwitch uses oauth2 protocol to retrieve oauth2 token for twitch IRC.
 // Priority: TWITCH_REFRESH_TOKEN (silent refresh) → TWITCH_TOKEN (direct) → full OAuth flow.
 // Safe to call multiple times; the HTTP handler is registered only once.
@@ -545,13 +612,32 @@ func (irc *IRC) AuthTwitch(ctx context.Context) error {
 
 	// If we already have a token, this is a re-auth call (e.g. after "login authentication failed").
 	// Skip env var paths — they'd just load the same expired token again.
-	// Try silent refresh first; if that fails, fall through to interactive OAuth.
 	if existingTok != nil {
-		irc.logger.Info("re-auth: existing token invalid, attempting silent refresh")
-		if err := irc.tryRefreshToken(ctx); err == nil {
+		irc.logger.Info("re-auth: existing token invalid")
+		// The token was replaced after the IRC connected (a background
+		// refresh or a sign-in): reconnect with the newer token instead of
+		// treating it as rejected.
+		if irc.tokenReplacedSinceConnect() {
+			irc.logger.Info("re-auth: token changed since the IRC connected; reconnecting with the newer token")
 			return nil
 		}
-		irc.logger.Warn("silent refresh failed, falling through to interactive OAuth")
+		// Otherwise the token the IRC connected with was rejected by login.
+		// Record it so the health endpoint reports it as expired, then
+		// refresh with backoff.
+		irc.authMu.Lock()
+		if irc.tok != nil {
+			irc.loginRejectedToken = irc.tok.AccessToken
+		}
+		irc.authMu.Unlock()
+		err := irc.refreshUntilUsable(ctx)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, errRefreshRejected), errors.Is(err, errNoRefreshToken):
+			irc.logger.Warn("token cannot be refreshed, falling through to interactive OAuth", "error", err.Error())
+		default:
+			return err
+		}
 	} else {
 		// First-time auth: try env vars.
 		// If a refresh token is available, try silent refresh first.
