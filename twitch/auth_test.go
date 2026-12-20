@@ -1727,6 +1727,15 @@ func TestAuthTwitchReAuth(t *testing.T) {
 		if got := irc.accessToken(); got != "new-access-token" {
 			t.Errorf("accessToken = %q, want %q", got, "new-access-token")
 		}
+		irc.authMu.RLock()
+		rejected := irc.loginRejectedToken
+		irc.authMu.RUnlock()
+		if rejected != "old-access-token" {
+			t.Errorf("loginRejectedToken = %q, want %q", rejected, "old-access-token")
+		}
+		if health := irc.GetAuthHealth(); health.IsExpired {
+			t.Error("expected the refreshed token to be reported not expired")
+		}
 	})
 
 	t.Run("rejected refresh token starts an interactive sign-in", func(t *testing.T) {
@@ -1743,7 +1752,10 @@ func TestAuthTwitchReAuth(t *testing.T) {
 		waitForSignin(t, irc)
 		cancel()
 		select {
-		case <-errCh:
+		case err := <-errCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("AuthTwitch error = %v, want context.Canceled", err)
+			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("AuthTwitch did not return after ctx cancel")
 		}
@@ -1769,7 +1781,10 @@ func TestAuthTwitchReAuth(t *testing.T) {
 		}
 		cancel()
 		select {
-		case <-errCh:
+		case err := <-errCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("AuthTwitch error = %v, want context.Canceled", err)
+			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("AuthTwitch did not return after ctx cancel")
 		}

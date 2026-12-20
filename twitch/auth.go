@@ -614,21 +614,30 @@ func (irc *IRC) AuthTwitch(ctx context.Context) error {
 	// Skip env var paths — they'd just load the same expired token again.
 	if existingTok != nil {
 		irc.logger.Info("re-auth: existing token invalid")
-		// The token was replaced after the IRC connected (a background
-		// refresh or a sign-in): reconnect with the newer token instead of
-		// treating it as rejected.
-		if irc.tokenReplacedSinceConnect() {
+		// Check and record under one lock: if the token was replaced after
+		// the IRC connected (a background refresh or a sign-in), reconnect
+		// with the newer token instead of treating it as rejected.
+		// Otherwise the token the IRC connected with was rejected by login;
+		// record the value just compared so the health endpoint reports it
+		// as expired.
+		irc.authMu.Lock()
+		reconnect := false
+		if irc.connectedToken != "" {
+			current := ""
+			if irc.tok != nil {
+				current = irc.tok.AccessToken
+			}
+			if irc.connectedToken != current {
+				reconnect = true
+			} else if irc.tok != nil {
+				irc.loginRejectedToken = current
+			}
+		}
+		irc.authMu.Unlock()
+		if reconnect {
 			irc.logger.Info("re-auth: token changed since the IRC connected; reconnecting with the newer token")
 			return nil
 		}
-		// Otherwise the token the IRC connected with was rejected by login.
-		// Record it so the health endpoint reports it as expired, then
-		// refresh with backoff.
-		irc.authMu.Lock()
-		if irc.tok != nil {
-			irc.loginRejectedToken = irc.tok.AccessToken
-		}
-		irc.authMu.Unlock()
 		err := irc.refreshUntilUsable(ctx)
 		switch {
 		case err == nil:
