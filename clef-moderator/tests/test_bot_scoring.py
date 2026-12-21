@@ -15,7 +15,7 @@ from clef.policy import load_policy
 from clef.review.service import ReviewService
 from clef.review.store import ReviewStore
 from clef.scoring.queue import ScoreLog, SqliteQueue
-from clef.scoring.scorer import Scorer
+from clef.scoring.scorer import MAX_ATTEMPTS, Scorer
 
 from .fake_discord import FakeMessage
 from .helpers import BOT_EXAMPLE_CONFIG, OWNER_USER_ID, POLICY_V2, QUESTIONS_V2
@@ -23,7 +23,9 @@ from .scoring_helpers import FakeModels, RecordedClef, models_body, synthetic
 from .test_review_discord import FakeReviewChannel
 
 
-def _bot(tmp_path: Path, models: FakeModels) -> tuple[ModeratorBot, SqliteQueue]:
+def _bot(
+    tmp_path: Path, models: FakeModels, clef: RecordedClef | None = None
+) -> tuple[ModeratorBot, SqliteQueue]:
     config = load_config(BOT_EXAMPLE_CONFIG)
     db = tmp_path / "m.db"
     conn = connect(db)
@@ -33,7 +35,7 @@ def _bot(tmp_path: Path, models: FakeModels) -> tuple[ModeratorBot, SqliteQueue]
         queue,
         review,
         ScoreLog(conn),
-        RecordedClef(),
+        clef if clef is not None else RecordedClef(),
         models,
         load_questions(QUESTIONS_V2),
         load_policy(POLICY_V2),
@@ -73,6 +75,26 @@ def test_a_busy_server_posts_nothing_new_and_keeps_the_queue(tmp_path: Path) -> 
         assert not report.ran
         assert channel.sent == []
         assert queue.count() == 1
+        await bot.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_message_dropped_after_max_attempts_still_counts_as_a_score_error(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clef = RecordedClef()
+        bot, queue = _bot(tmp_path, FakeModels(), clef)
+        await bot.on_message(FakeMessage(synthetic()["bt-01"].text, id=1))
+        report = None
+        for _ in range(MAX_ATTEMPTS):
+            clef.fail_next = 1
+            report = await bot.tick(cast(Any, FakeReviewChannel()))
+        assert report is not None
+        assert (report.failed, report.dropped) == (0, 1)
+        assert bot.score_errors_total == MAX_ATTEMPTS
+        assert queue.count() == 0
         await bot.close()
 
     asyncio.run(scenario())

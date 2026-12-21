@@ -132,8 +132,13 @@ class Scorer:
                     "another model stayed loaded after Clef was swapped out; the rest stays queued"
                 )
                 break
-            if outcome == "failed":
-                failed += 1
+            if outcome in ("failed", "dropped_after_failures"):
+                # A drop after MAX_ATTEMPTS failed windows is still a scoring
+                # failure, so it counts toward the failures-in-a-row limit.
+                if outcome == "failed":
+                    failed += 1
+                else:
+                    dropped += 1
                 in_a_row += 1
                 if in_a_row >= MAX_FAILURES_IN_A_ROW:
                     stopped = f"{MAX_FAILURES_IN_A_ROW} failures in a row"
@@ -186,6 +191,7 @@ class Scorer:
         log.warning("message %s: scoring failed (%s), attempt %d", m.message_id, err, attempts)
         if attempts >= MAX_ATTEMPTS:
             self._drop(job, "error")
+            return "dropped_after_failures"
         return "failed"
 
     def _record(self, job: Job, response: ClefResponse) -> str:

@@ -145,6 +145,41 @@ def test_a_job_that_keeps_failing_is_dropped_without_its_text(tmp_path: Path) ->
     assert row.scores == {}
 
 
+def test_a_message_dropped_after_max_attempts_is_reported_dropped_not_failed(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path, RecordedClef(fail_next=MAX_ATTEMPTS), FakeModels())
+    rig.enqueue("bt-01")
+    for _ in range(MAX_ATTEMPTS - 1):
+        report = rig.window()
+        assert (report.failed, report.dropped) == (1, 0)
+    report = rig.window()
+    assert (report.failed, report.dropped) == (0, 1)
+    assert "dropped 1" in report.render()
+    assert rig.queue.count() == 0
+
+
+def test_failures_ending_in_a_drop_still_hit_the_failures_in_a_row_limit(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path, RecordedClef(fail_next=3), FakeModels())
+    rig.enqueue("bt-01", "bt-02", "bt-03", "bt-04")
+    rig.window()  # bt-01..bt-03 fail (attempt 1) and stop the window
+    assert rig.queue.count() == 4
+    rig.clef.fail_next = 2
+    rig.window()  # bt-01, bt-02 fail (attempt 2); bt-03, bt-04 score
+    assert rig.queue.count() == 2
+    rig.clef.fail_next = 3
+    rig.enqueue("sc-01")  # fresh job, queued after the two old ones
+    # bt-01 and bt-02 drop on their third attempt; sc-01 fails fresh. Before
+    # the fix all three counted as failed; the window must stop at the same
+    # point either way.
+    report = rig.window()
+    assert (report.failed, report.dropped) == (1, 2)
+    assert "failures in a row" in report.stopped
+    assert [j.attempts for j in rig.queue.pending(4)] == [1]  # only sc-01 remains
+
+
 def test_max_jobs_per_window(tmp_path: Path) -> None:
     rig = Rig(tmp_path, RecordedClef(), FakeModels(), max_jobs=2)
     rig.enqueue("bt-01", "bt-02", "bt-03")

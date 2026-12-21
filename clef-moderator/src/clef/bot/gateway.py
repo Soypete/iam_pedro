@@ -211,7 +211,9 @@ class ModeratorBot(discord.Client):
         now = self._clock()
         if report is not None and report.ran:
             self.last_window_at = now
-            self.score_errors_total += report.failed
+            # Dropped messages are scoring errors too: a drop after
+            # MAX_ATTEMPTS failed windows is a message Clef never scored.
+            self.score_errors_total += report.failed + report.dropped
         if self._last_purge is None or now - self._last_purge >= timedelta(days=1):
             result = purge(
                 self.review.store.conn, now=now, retention_days=self.config.retention_days
