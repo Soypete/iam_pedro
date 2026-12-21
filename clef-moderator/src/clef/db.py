@@ -110,6 +110,50 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE UNIQUE INDEX actions_one_auto_per_flag ON actions(flag_id) WHERE undo_of IS NULL;
     CREATE INDEX actions_by_user ON actions(user_id, kind, at);
     """,
+    # 6 (bug fix): a "started" row is written before the Discord call, so a crash
+    # between acting and logging can no longer look like "never tried". SQLite
+    # cannot change a CHECK in place, so the table is rebuilt; rows and ids kept.
+    """
+    CREATE TABLE actions_new (
+        action_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        flag_id        INTEGER NOT NULL,
+        kind           TEXT    NOT NULL CHECK (kind IN
+                           ('warn', 'timeout', 'clear_timeout', 'retract_warning')),
+        category       TEXT    NOT NULL,
+        guild_id       INTEGER NOT NULL,
+        channel_id     INTEGER NOT NULL,
+        message_id     INTEGER NOT NULL,
+        user_id        INTEGER NOT NULL,
+        duration_s     INTEGER NOT NULL CHECK (duration_s BETWEEN 0 AND 86400),
+        reason         TEXT    NOT NULL,
+        outcome        TEXT    NOT NULL CHECK (outcome IN
+                           ('done', 'denied', 'refused', 'failed', 'started')),
+        kei_span_id    TEXT,
+        kei_session_id TEXT,
+        kei_reason     TEXT,
+        kei_policy_id  TEXT,
+        reply_id       INTEGER,
+        undo_of        INTEGER REFERENCES actions(action_id),
+        undone_by      INTEGER REFERENCES actions(action_id),
+        actor_id       INTEGER,
+        at             TEXT    NOT NULL
+    );
+    INSERT INTO actions_new (
+        action_id, flag_id, kind, category, guild_id, channel_id, message_id, user_id,
+        duration_s, reason, outcome, kei_span_id, kei_session_id, kei_reason,
+        kei_policy_id, reply_id, undo_of, undone_by, actor_id, at
+    )
+    SELECT action_id, flag_id, kind, category, guild_id, channel_id, message_id, user_id,
+           duration_s, reason, outcome, kei_span_id, kei_session_id, kei_reason,
+           kei_policy_id, reply_id, undo_of, undone_by, actor_id, at
+    FROM actions;
+    DROP TABLE actions;
+    ALTER TABLE actions_new RENAME TO actions;
+    INSERT OR REPLACE INTO sqlite_sequence (name, seq)
+    VALUES ('actions', COALESCE((SELECT max(action_id) FROM actions), 0));
+    CREATE UNIQUE INDEX actions_one_auto_per_flag ON actions(flag_id) WHERE undo_of IS NULL;
+    CREATE INDEX actions_by_user ON actions(user_id, kind, at);
+    """,
 )
 
 

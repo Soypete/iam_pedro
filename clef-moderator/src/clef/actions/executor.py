@@ -4,7 +4,8 @@ Nothing reaches Discord unless all of these hold, in order:
 
 1. the kind is an automatic one (warn, timeout) and within the hard cap;
 2. the category is not self-harm;
-3. no action was tried for this flag before (one try per flag, no retries);
+3. no action was tried for this flag before (one try per flag, no retries; a leftover
+   ``started`` row from a crash counts as the try);
 4. a warning to the same member is not within ``warn_min_interval_s``;
 5. Kei permits it for the ``clef-moderator`` service principal.
 
@@ -124,7 +125,6 @@ class ActionExecutor:
         undo_of: int | None = None,
         actor: int | None = None,
     ) -> int:
-        record = self.log.record
         if not authz.permitted:
             log.warning(
                 "kei denied %s for flag %s: %s (span %s)",
@@ -133,19 +133,20 @@ class ActionExecutor:
                 authz.reason,
                 authz.span_id,
             )
-            return record(action, "denied", now, authz, undo_of=undo_of, actor_id=actor)
+            return self.log.record(action, "denied", now, authz, undo_of=undo_of, actor_id=actor)
+        # The row before the Discord call: a crash in between must not look like
+        # "never tried". The result updates this same row; it never gets a second.
+        action_id = self.log.start(action, now, authz, undo_of=undo_of, actor_id=actor)
         reply_id: int | None = None
         try:
             reply_id = await self._call_discord(action, now)
         except Exception as err:  # a Discord error is logged, never retried automatically
             log.error("discord %s for flag %s failed: %s", action.kind.value, action.flag_id, err)
-            return record(action, "failed", now, authz, undo_of=undo_of, actor_id=actor)
+            return self.log.finish(action_id, "failed", undo_of=undo_of)
         log.info(
             "done %s for flag %s (kei span %s)", action.kind.value, action.flag_id, authz.span_id
         )
-        return record(
-            action, "done", now, authz, reply_id=reply_id, undo_of=undo_of, actor_id=actor
-        )
+        return self.log.finish(action_id, "done", reply_id=reply_id, undo_of=undo_of)
 
     async def _call_discord(self, action: PlannedAction, now: datetime) -> int | None:
         reason = f"clef-moderator flag {action.flag_id}: {action.reason}"

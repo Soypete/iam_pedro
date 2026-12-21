@@ -14,6 +14,8 @@ from .model import ActionKind, PlannedAction
 from .plan import PriorLikely
 
 OUTCOMES = ("done", "denied", "refused", "failed")
+STARTED = "started"
+"""The row before the Discord call: the try happened, the result is not known yet."""
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,11 @@ def action_note(logged: LoggedAction) -> ActionNote:
     if logged.kind is ActionKind.TIMEOUT:
         hours = logged.duration_s / 3600
         what = f"timeout {hours:g} h"
+    if logged.outcome == STARTED:
+        # A crash between the Discord call and the result: the bot does not know
+        # whether the action happened, so it shows it as unknown and offers no Undo.
+        text = f"{what}: started, result unknown, check the member in Discord"
+        return ActionNote(logged.action_id, text, acted=False, undoable=False)
     acted = logged.outcome == "done"
     span = f"Kei span {logged.kei_span_id}" if logged.kei_span_id else "Kei not asked"
     text = f"{what}: {logged.outcome} ({logged.kei_reason or '-'}; {span})"
@@ -97,6 +104,66 @@ class ActionLog:
                 ),
             )
             action_id = int(cur.lastrowid or 0)
+            if undo_of is not None and outcome == "done":
+                self.conn.execute(
+                    "UPDATE actions SET undone_by = ? WHERE action_id = ?", (action_id, undo_of)
+                )
+        return action_id
+
+    def start(
+        self,
+        action: PlannedAction,
+        at: datetime,
+        authz: AuthzResult | None = None,
+        *,
+        undo_of: int | None = None,
+        actor_id: int | None = None,
+    ) -> int:
+        """The row before the Discord call: a crash in between must not look like "never tried"."""
+        with self.conn:
+            cur = self.conn.execute(
+                """INSERT INTO actions (flag_id, kind, category, guild_id, channel_id, message_id,
+                   user_id, duration_s, reason, outcome, kei_span_id, kei_session_id, kei_reason,
+                   kei_policy_id, undo_of, actor_id, at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    action.flag_id,
+                    action.kind.value,
+                    action.category,
+                    action.guild_id,
+                    action.channel_id,
+                    action.message_id,
+                    action.user_id,
+                    action.duration_s,
+                    action.reason,
+                    STARTED,
+                    authz.span_id if authz else None,
+                    authz.session_id if authz else None,
+                    authz.reason if authz else None,
+                    authz.policy_id if authz else None,
+                    undo_of,
+                    actor_id,
+                    ts(at),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def finish(
+        self,
+        action_id: int,
+        outcome: str,
+        *,
+        reply_id: int | None = None,
+        undo_of: int | None = None,
+    ) -> int:
+        """The result of a started try: the same row, updated. Never a second row."""
+        if outcome not in OUTCOMES:
+            raise ValueError(outcome)
+        with self.conn:
+            self.conn.execute(
+                "UPDATE actions SET outcome = ?, reply_id = ? WHERE action_id = ?",
+                (outcome, reply_id, action_id),
+            )
             if undo_of is not None and outcome == "done":
                 self.conn.execute(
                     "UPDATE actions SET undone_by = ? WHERE action_id = ?", (action_id, undo_of)

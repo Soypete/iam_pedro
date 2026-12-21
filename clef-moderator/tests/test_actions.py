@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Coroutine
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -30,8 +31,10 @@ from clef.actions.model import (
 from clef.actions.plan import plan_action
 from clef.actions.policy import ActionPolicyError, load_action_policy, parse_action_policy
 from clef.actions.runner import ActionRunner
-from clef.actions.store import ActionLog, prior_likely_flags
+from clef.actions.store import ActionLog, action_note, prior_likely_flags
+from clef.db import MIGRATIONS, connect, ts
 from clef.policy import Band, Decision, Flag, Route
+from clef.review.cards import build_card
 from clef.review.model import NewFlag, StoredFlag
 from clef.review.store import ReviewStore
 
@@ -117,6 +120,16 @@ class FakeDiscord:
     @property
     def touched(self) -> bool:
         return bool(self.timeouts or self.replies)
+
+
+class CrashingDiscord(FakeDiscord):
+    """The call reaches Discord, then the process dies before the result is logged."""
+
+    async def set_timeout(
+        self, guild_id: int, user_id: int, until: datetime | None, reason: str
+    ) -> None:
+        self.timeouts.append((guild_id, user_id, until))
+        raise SystemExit(1)
 
 
 @dataclass
@@ -375,6 +388,103 @@ def test_a_discord_failure_is_logged_not_retried(tmp_path: Path) -> None:
     assert logged.outcome == "failed"
 
 
+def test_a_crash_between_acting_and_logging_leaves_one_started_row(tmp_path: Path) -> None:
+    store = ReviewStore(tmp_path / "m.db")
+    kei, discord = FakeAuthorizer(), CrashingDiscord()
+    executor = ActionExecutor(
+        ActionLog(store.conn),
+        kei,
+        discord,
+        owner_user_id=OWNER,
+        rules_url="https://example.invalid/rules",
+        warn_min_interval_s=POLICY.warn_min_interval_s,
+        clock=lambda: NOW,
+    )
+    with pytest.raises(SystemExit):
+        run(executor.execute(_timeout()))
+    # Exactly one row, and it says the try started: the result is unknown.
+    assert [row["outcome"] for row in store.conn.execute("SELECT outcome FROM actions")] == [
+        "started"
+    ]
+    assert discord.timeouts == [(GUILD, MEMBER, NOW + timedelta(hours=1))]
+    store.close()
+
+    # A restart on the same database: the leftover row is the one try per flag.
+    store2 = ReviewStore(tmp_path / "m.db")
+    flag = _flag(store2, likely("scam"))
+    assert flag.flag_id == 1
+    kei2, discord2 = FakeAuthorizer(), FakeDiscord()
+    executor2 = ActionExecutor(
+        ActionLog(store2.conn),
+        kei2,
+        discord2,
+        owner_user_id=OWNER,
+        rules_url="https://example.invalid/rules",
+        warn_min_interval_s=POLICY.warn_min_interval_s,
+        clock=lambda: NOW,
+    )
+    prior = prior_likely_flags(store2.conn)
+    # Within max_action_latency_s: no second warning or time-out.
+    within = ActionRunner(POLICY, executor2, prior, lambda: NOW)
+    again = run(within.for_flag(flag))
+    assert again is not None
+    assert again.outcome == "started"
+    assert not discord2.touched
+    assert kei2.calls == []
+    # Later than the window: the flag is stale, but the try still stands.
+    late_now = NOW + timedelta(seconds=POLICY.max_action_latency_s + 60)
+    after = ActionRunner(POLICY, executor2, prior, lambda: late_now)
+    stale = run(after.for_flag(flag))
+    assert stale is not None
+    assert stale.outcome == "started"
+    assert not discord2.touched
+    assert kei2.calls == []
+    # And the executor itself never acts twice on the same flag.
+    direct = run(executor2.execute(_timeout()))
+    assert direct.outcome == "started"
+    assert not discord2.touched
+    assert kei2.calls == []
+
+
+def test_a_leftover_started_row_is_shown_as_unknown_without_undo(tmp_path: Path) -> None:
+    r = rig(tmp_path)
+    started = r.executor.log.start(_timeout(), NOW, AuthzResult(True, "span-1", "permit", "ks_1"))
+    logged = r.executor.log.get(started)
+    assert logged is not None
+    note = action_note(logged)
+    assert note.text == "timeout 1 h: started, result unknown, check the member in Discord"
+    assert note.acted is False
+    assert note.undoable is False
+    flag = _flag(r.store, likely("scam"))
+    card = build_card(flag, OWNER, note)
+    assert ("Action", note.text) in card.fields
+    assert not any(b.custom_id.startswith("act:undo:") for b in card.buttons)
+    done, message = run(r.executor.undo(started, OWNER))
+    assert not done
+    assert "did not happen" in message
+
+
+def test_start_then_finish_updates_the_same_row(tmp_path: Path) -> None:
+    r = rig(tmp_path)
+    started = r.executor.log.start(_timeout(), NOW, AuthzResult(True, "span-1", "permit", "ks_1"))
+    finished = r.executor.log.finish(started, "done", reply_id=7)
+    assert finished == started
+    rows = r.store.conn.execute(
+        "SELECT action_id, outcome, reply_id FROM actions ORDER BY action_id"
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [(started, "done", 7)]
+
+
+def test_the_normal_path_writes_one_row_with_the_final_outcome(tmp_path: Path) -> None:
+    r = rig(tmp_path)
+    logged = run(r.executor.execute(_timeout()))
+    assert logged.outcome == "done"
+    rows = r.store.conn.execute(
+        "SELECT action_id, outcome FROM actions ORDER BY action_id"
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [(logged.action_id, "done")]
+
+
 # --- Undo --------------------------------------------------------------------------
 
 
@@ -447,3 +557,43 @@ def test_the_action_log_holds_ids_not_text(tmp_path: Path) -> None:
     run(r.runner.for_flag(flag))
     dumped = json.dumps([dict(row) for row in r.store.conn.execute("SELECT * FROM actions")])
     assert "synthetic test message" not in dumped
+
+
+# --- The schema migration for "started" ----------------------------------------
+
+
+def test_an_old_shape_database_migrates_and_keeps_its_actions(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    raw = sqlite3.connect(str(path))
+    raw.row_factory = sqlite3.Row
+    for script in MIGRATIONS[:5]:
+        raw.executescript(f"BEGIN;\n{script}\nCOMMIT;")
+    raw.execute("PRAGMA user_version = 5")
+    raw.execute(
+        """INSERT INTO actions (flag_id, kind, category, guild_id, channel_id, message_id,
+           user_id, duration_s, reason, outcome, at)
+           VALUES (1, 'timeout', 'scam', ?, ?, 2, ?, 3600, 'scam likely (0.95)', 'done', ?)""",
+        (GUILD, CHANNEL, MEMBER, ts(NOW)),
+    )
+    raw.commit()
+    # The old shape is exactly what this migration exists for: it rejects "started".
+    with pytest.raises(sqlite3.IntegrityError):
+        raw.execute(
+            """INSERT INTO actions (flag_id, kind, category, guild_id, channel_id, message_id,
+               user_id, duration_s, reason, outcome, at)
+               VALUES (2, 'timeout', 'scam', ?, ?, 2, ?, 3600, 'scam likely (0.95)',
+                       'started', ?)""",
+            (GUILD, CHANNEL, MEMBER, ts(NOW)),
+        )
+    raw.close()
+
+    conn = connect(path)
+    row = conn.execute(
+        "SELECT action_id, outcome, duration_s FROM actions WHERE flag_id = 1"
+    ).fetchone()
+    assert tuple(row) == (1, "done", 3600)
+    log_ = ActionLog(conn)
+    started = log_.start(replace(_timeout(), flag_id=2), NOW)
+    assert started == 2  # ids keep counting after the rebuild
+    with pytest.raises(sqlite3.IntegrityError):
+        log_.start(replace(_timeout(), flag_id=2), NOW)  # one try per flag still holds
