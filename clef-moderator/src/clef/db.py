@@ -147,10 +147,13 @@ MIGRATIONS: tuple[str, ...] = (
            duration_s, reason, outcome, kei_span_id, kei_session_id, kei_reason,
            kei_policy_id, reply_id, undo_of, undone_by, actor_id, at
     FROM actions;
+    -- Keep the higher of the old counter and the copied ids: Undo buttons carry
+    -- action ids, so an id whose row was deleted must never be reused.
+    UPDATE sqlite_sequence SET seq =
+        (SELECT max(seq) FROM sqlite_sequence WHERE name IN ('actions', 'actions_new'))
+    WHERE name = 'actions_new';
     DROP TABLE actions;
     ALTER TABLE actions_new RENAME TO actions;
-    INSERT OR REPLACE INTO sqlite_sequence (name, seq)
-    VALUES ('actions', COALESCE((SELECT max(action_id) FROM actions), 0));
     CREATE UNIQUE INDEX actions_one_auto_per_flag ON actions(flag_id) WHERE undo_of IS NULL;
     CREATE INDEX actions_by_user ON actions(user_id, kind, at);
     """,

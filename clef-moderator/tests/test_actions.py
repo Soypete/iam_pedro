@@ -562,6 +562,26 @@ def test_the_action_log_holds_ids_not_text(tmp_path: Path) -> None:
 # --- The schema migration for "started" ----------------------------------------
 
 
+def _old_shape_actions_db(path: Path, keep: tuple[int, ...]) -> None:
+    """A version-5 database with actions 1..3, keeping only the given ids."""
+    raw = sqlite3.connect(str(path))
+    for script in MIGRATIONS[:5]:
+        raw.executescript(f"BEGIN;\n{script}\nCOMMIT;")
+    raw.execute("PRAGMA user_version = 5")
+    for flag_id in (1, 2, 3):
+        raw.execute(
+            """INSERT INTO actions (flag_id, kind, category, guild_id, channel_id, message_id,
+               user_id, duration_s, reason, outcome, at)
+               VALUES (?, 'timeout', 'scam', ?, ?, 2, ?, 3600, 'scam likely (0.95)', 'done', ?)""",
+            (flag_id, GUILD, CHANNEL, MEMBER, ts(NOW)),
+        )
+    for flag_id in (1, 2, 3):
+        if flag_id not in keep:
+            raw.execute("DELETE FROM actions WHERE action_id = ?", (flag_id,))
+    raw.commit()
+    raw.close()
+
+
 def test_an_old_shape_database_migrates_and_keeps_its_actions(tmp_path: Path) -> None:
     path = tmp_path / "old.db"
     raw = sqlite3.connect(str(path))
@@ -597,3 +617,20 @@ def test_an_old_shape_database_migrates_and_keeps_its_actions(tmp_path: Path) ->
     assert started == 2  # ids keep counting after the rebuild
     with pytest.raises(sqlite3.IntegrityError):
         log_.start(replace(_timeout(), flag_id=2), NOW)  # one try per flag still holds
+
+
+def test_the_migration_leaves_one_sequence_row_for_actions(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    _old_shape_actions_db(path, keep=(1, 2))  # action 3 was deleted: the counter is 3
+    conn = connect(path)
+    rows = conn.execute("SELECT name, seq FROM sqlite_sequence WHERE name = 'actions'").fetchall()
+    assert [tuple(row) for row in rows] == [("actions", 3)]
+
+
+def test_the_migration_keeps_the_id_counter_above_the_last_row(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    _old_shape_actions_db(path, keep=(1, 2))  # action 3 was deleted: counter 3, max id 2
+    conn = connect(path)
+    log_ = ActionLog(conn)
+    started = log_.start(replace(_timeout(), flag_id=4), NOW)
+    assert started == 4  # not 3: a deleted id is never reused (Undo buttons carry ids)
