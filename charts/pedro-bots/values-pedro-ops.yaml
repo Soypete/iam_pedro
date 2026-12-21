@@ -1,5 +1,5 @@
 # Values for the pedro-ops cluster (release "pedro", namespace "chatbot").
-# They reproduce what runs there as of 2026-12-16. Credentials are not here:
+# They reproduce what runs there as of 2026-12-21. Credentials are not here:
 # they come from the existing Secret "pedro-secrets", and Twitch's plain
 # environment list (it includes the Postgres URL) comes from a private values
 # file kept out of git. See deploy notes in the PR that added this file.
@@ -12,7 +12,7 @@ secrets:
 
 twitchBot:
   image:
-    tag: e77e0fc-alpine324
+    tag: 2b5da70-alpine324
   # env: set in the private values file.
   secretEnv:
     - name: DISCORD_SECRET
@@ -22,7 +22,7 @@ twitchBot:
 
 keepalive:
   image:
-    tag: e77e0fc-alpine324
+    tag: 2b5da70-alpine324
   env:
     - name: DISCORD_BOT_URL
       value: "http://pedro-discord:6060/healthz"
