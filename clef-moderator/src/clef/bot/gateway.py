@@ -152,6 +152,7 @@ class ModeratorBot(discord.Client):
         self.gateway_connected = False
         self.last_window_at: datetime | None = None
         self.score_errors_total = 0
+        self.last_round_at: datetime | None = None
         self._health: web.AppRunner | None = None
         self._last_purge: datetime | None = None
         self._loop_task: asyncio.Task[None] | None = None
@@ -160,7 +161,9 @@ class ModeratorBot(discord.Client):
         # Buttons on cards posted before a restart keep working from here on.
         self.add_dynamic_items(FlagButton, UndoButton)
         if self.config.health_port:
-            app = build_app(self.state, self.review.store.conn)
+            app = build_app(
+                self.state, self.review.store.conn, interval_s=self.config.scoring.interval_s
+            )
             self._health = await serve(app, self.config.health_port)
             log.info("health and metrics on port %s", self.config.health_port)
         if self.actions is not None:
@@ -172,7 +175,13 @@ class ModeratorBot(discord.Client):
         self._loop_task = asyncio.create_task(self._background())
 
     def state(self) -> BotState:
-        return BotState(self.gateway_connected, self.last_window_at, self.score_errors_total)
+        return BotState(
+            self.gateway_connected,
+            self.last_window_at,
+            self.score_errors_total,
+            self.last_round_at,
+            self._loop_task is not None and not self._loop_task.done(),
+        )
 
     async def close(self) -> None:
         if self._loop_task is not None:
@@ -190,6 +199,10 @@ class ModeratorBot(discord.Client):
                 log.error("tick failed: %s", err)
             except NeverAutomateError as err:
                 log.critical("refused: %s", err)
+            except Exception:
+                log.exception("tick failed with an unexpected error; the loop keeps running")
+            else:
+                self.last_round_at = self._clock()
             await asyncio.sleep(self.config.scoring.interval_s)
 
     async def tick(self, channel: discord.abc.Messageable) -> WindowReport | None:

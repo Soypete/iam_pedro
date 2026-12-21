@@ -9,9 +9,12 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from aiohttp import web
+
+STALE_ROUNDS = 3
+"""How many loop intervals without a finished round before /healthz fails."""
 
 
 @dataclass(frozen=True)
@@ -19,6 +22,10 @@ class BotState:
     gateway_connected: bool
     last_window_at: datetime | None
     score_errors_total: int
+    last_round_at: datetime | None
+    """When the background loop last finished a round (None: not yet)."""
+    loop_alive: bool
+    """Whether the background loop's task is still running."""
 
 
 def _escape(value: str) -> str:
@@ -63,11 +70,23 @@ def render_metrics(state: BotState, conn: sqlite3.Connection) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_app(state: Callable[[], BotState], conn: sqlite3.Connection) -> web.Application:
+def build_app(
+    state: Callable[[], BotState],
+    conn: sqlite3.Connection,
+    *,
+    interval_s: float,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> web.Application:
+    stale_after = timedelta(seconds=STALE_ROUNDS * interval_s)
+
     async def healthz(_: web.Request) -> web.Response:
         current = state()
         if not current.gateway_connected:
             return web.Response(status=503, text="gateway disconnected\n")
+        if not current.loop_alive:
+            return web.Response(status=503, text="background loop ended\n")
+        if current.last_round_at is None or clock() - current.last_round_at > stale_after:
+            return web.Response(status=503, text="no finished round recently\n")
         return web.Response(text="ok\n")
 
     async def livez(_: web.Request) -> web.Response:

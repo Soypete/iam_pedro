@@ -16,7 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from clef.bot.config import ConfigError, load_config
 from clef.bot.gateway import ModeratorBot
 from clef.bot.intake import Intake, MemoryQueue
-from clef.ops.health import BotState, build_app, render_metrics
+from clef.ops.health import STALE_ROUNDS, BotState, build_app, render_metrics
 from clef.policy import Route
 from clef.review.cards import FOOTER_ACTED, UNDO_TEMPLATE
 from clef.review.service import ReviewService
@@ -153,7 +153,7 @@ def test_metrics_are_ids_and_counts_only(tmp_path: Path) -> None:
     _flag(r.store, needs_human("self_harm", 0.4), route=Route.OWNER_PING, message_id=9 * 10**17 + 1)
     flag = _flag(r.store, likely("scam"), message_id=9 * 10**17 + 2)
     run(r.runner.for_flag(flag))
-    text = render_metrics(BotState(True, NOW, 3), r.store.conn)
+    text = render_metrics(BotState(True, NOW, 3, NOW, True), r.store.conn)
     assert "clef_gateway_connected 1" in text
     assert "clef_queue_depth 0" in text
     assert "clef_score_errors_total 3" in text
@@ -163,12 +163,21 @@ def test_metrics_are_ids_and_counts_only(tmp_path: Path) -> None:
     assert "synthetic" not in text
 
 
+def _health_app(state: BotState, conn: Any) -> Any:
+    return build_app(lambda: state, conn, interval_s=600, clock=lambda: NOW)
+
+
 def test_healthz_is_503_while_the_gateway_is_down(tmp_path: Path) -> None:
     r = rig(tmp_path)
     state = {"up": False}
 
     async def scenario() -> tuple[int, int, int]:
-        app = build_app(lambda: BotState(state["up"], None, 0), r.store.conn)
+        app = build_app(
+            lambda: BotState(state["up"], None, 0, NOW, True),
+            r.store.conn,
+            interval_s=600,
+            clock=lambda: NOW,
+        )
         async with TestClient(TestServer(app)) as client:
             down = (await client.get("/healthz")).status
             live = (await client.get("/livez")).status
@@ -177,6 +186,47 @@ def test_healthz_is_503_while_the_gateway_is_down(tmp_path: Path) -> None:
         return down, live, up
 
     assert run(scenario()) == (503, 200, 200)
+
+
+def test_healthz_is_200_when_the_loop_finished_a_round_recently(tmp_path: Path) -> None:
+    r = rig(tmp_path)
+
+    async def scenario() -> tuple[int, str]:
+        app = _health_app(BotState(True, None, 0, NOW, True), r.store.conn)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/healthz")
+            return response.status, await response.text()
+
+    assert run(scenario()) == (200, "ok\n")
+
+
+def test_healthz_is_503_when_the_background_loop_has_ended(tmp_path: Path) -> None:
+    r = rig(tmp_path)
+
+    async def scenario() -> tuple[int, str]:
+        app = _health_app(BotState(True, None, 0, NOW, False), r.store.conn)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/healthz")
+            return response.status, await response.text()
+
+    status, text = run(scenario())
+    assert status == 503
+    assert "loop" in text
+
+
+def test_healthz_is_503_when_the_last_round_is_too_old(tmp_path: Path) -> None:
+    r = rig(tmp_path)
+    stale = NOW - timedelta(seconds=STALE_ROUNDS * 600 + 1)
+
+    async def scenario() -> tuple[int, str]:
+        app = _health_app(BotState(True, None, 0, stale, True), r.store.conn)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/healthz")
+            return response.status, await response.text()
+
+    status, text = run(scenario())
+    assert status == 503
+    assert "round" in text
 
 
 # --- Config -----------------------------------------------------------------------------

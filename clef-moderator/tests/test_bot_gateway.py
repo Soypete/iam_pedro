@@ -1,11 +1,16 @@
 """Chapter 3: the discord.py side, driven by the fake Discord layer (no network)."""
 
 import asyncio
+import logging
+import sqlite3
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import discord
+import pytest
 
-from clef.bot.config import load_config
+from clef.bot.config import ScoringConfig, load_config
 from clef.bot.gateway import INVITE_PERMISSIONS, ModeratorBot, make_intents, to_incoming
 from clef.bot.intake import Intake, MemoryQueue
 from clef.review.service import ReviewService
@@ -95,6 +100,81 @@ def test_bot_uses_the_narrow_intents_and_mentions_nobody() -> None:
         assert not mentions.everyone
         assert not mentions.roles
         assert not mentions.users
+        await bot.close()
+
+    asyncio.run(scenario())
+
+
+def _fast_bot() -> ModeratorBot:
+    bot, _ = _bot()
+    bot.config = replace(bot.config, scoring=ScoringConfig(1, 200))
+    return bot
+
+
+def test_an_unexpected_error_in_a_round_is_logged_and_the_next_round_still_runs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def scenario() -> int:
+        bot = _fast_bot()
+        rounds = 0
+        second_round = asyncio.Event()
+
+        async def fake_tick(channel: Any) -> None:
+            nonlocal rounds
+            rounds += 1
+            if rounds == 1:
+                raise sqlite3.OperationalError("database is locked")
+            second_round.set()
+
+        async def ready() -> None:
+            return None
+
+        async def review_channel() -> Any:
+            return "review channel"
+
+        stop = False
+
+        bot.tick = fake_tick  # type: ignore[method-assign]
+        bot.wait_until_ready = ready  # type: ignore[method-assign]
+        bot.review_channel = review_channel  # type: ignore[method-assign]
+        bot.is_closed = lambda: stop  # type: ignore[method-assign]
+        task = asyncio.create_task(bot._background())
+        await asyncio.wait_for(second_round.wait(), timeout=10)
+        stop = True
+        await task
+        await bot.close()
+        return rounds
+
+    with caplog.at_level(logging.ERROR, logger="clef.bot.gateway"):
+        assert asyncio.run(scenario()) == 2
+    assert "database is locked" in caplog.text
+    assert "OperationalError" in caplog.text
+
+
+def test_cancelling_the_background_task_still_stops_it(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        bot = _fast_bot()
+        started = asyncio.Event()
+
+        async def fake_tick(channel: Any) -> None:
+            started.set()
+            await asyncio.sleep(0.05)
+
+        async def ready() -> None:
+            return None
+
+        async def review_channel() -> Any:
+            return "review channel"
+
+        bot.tick = fake_tick  # type: ignore[method-assign]
+        bot.wait_until_ready = ready  # type: ignore[method-assign]
+        bot.review_channel = review_channel  # type: ignore[method-assign]
+        bot.is_closed = lambda: False  # type: ignore[method-assign]
+        task = asyncio.create_task(bot._background())
+        await asyncio.wait_for(started.wait(), timeout=10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
         await bot.close()
 
     asyncio.run(scenario())
