@@ -135,7 +135,7 @@ def _suite() -> object:
 def test_the_suite_reads_the_cards_the_bot_actually_posts(tmp_path: object) -> None:
     from pathlib import Path
 
-    from clef.bot.gateway import action_note
+    from clef.actions.store import action_note
     from clef.bot.review_ui import to_embed
     from clef.review.cards import build_card
     from clef.review.store import ReviewStore

@@ -152,7 +152,10 @@ def test_a_click_survives_a_restart_and_lands_in_sqlite(tmp_path: Path) -> None:
         interaction = await _press(bot, custom_id, OWNER_USER_ID)
         [(kind, kwargs)] = interaction.response.calls
         assert kind == "edit_message"
-        assert kwargs["view"] is None
+        view = kwargs["view"]
+        assert view is not None
+        assert view.timeout is None  # persistent
+        assert list(view.children) == []  # decided, no action: no buttons left
         assert kwargs["embed"].title.startswith("Approved")
         flag_id = int(custom_id.rsplit(":", 1)[1])
         flag = bot.review.store.get(flag_id)

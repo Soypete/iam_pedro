@@ -23,10 +23,11 @@ from clef.actions.store import ActionLog, prior_likely_flags
 from clef.bot.config import load_config
 from clef.bot.gateway import ModeratorBot
 from clef.bot.intake import Intake
-from clef.bot.review_ui import UndoButton
+from clef.bot.review_ui import FlagButton, UndoButton
 from clef.client import load_questions
 from clef.db import connect
 from clef.policy import load_policy
+from clef.review.cards import FOOTER, FOOTER_ACTED
 from clef.review.service import ReviewService
 from clef.review.store import ReviewStore
 from clef.scoring.queue import ScoreLog, SqliteQueue
@@ -101,12 +102,16 @@ class _Actor:
 class _Response:
     deferred: bool = False
     ephemeral: list[str] = field(default_factory=list)
+    message_edits: list[dict[str, Any]] = field(default_factory=list)
 
     async def defer(self, **_: Any) -> None:
         self.deferred = True
 
     async def send_message(self, content: str, **_: Any) -> None:
         self.ephemeral.append(content)
+
+    async def edit_message(self, **kwargs: Any) -> None:
+        self.message_edits.append(kwargs)
 
 
 @dataclass
@@ -128,6 +133,25 @@ async def press_undo(bot: ModeratorBot, custom_id: str, actor: int) -> _Interact
     item = await UndoButton.from_custom_id(cast(Any, interaction), base, match)
     await item.callback(cast(Any, interaction))
     return interaction
+
+
+async def press_flag(bot: ModeratorBot, custom_id: str, actor: int) -> _Interaction:
+    match = re.fullmatch(FlagButton.__discord_ui_compiled_template__, custom_id)
+    assert match is not None, custom_id
+    interaction = _Interaction(bot, _Actor(actor))
+    base = discord.ui.Button[discord.ui.View](custom_id=custom_id)
+    item = await FlagButton.from_custom_id(cast(Any, interaction), base, match)
+    await item.callback(cast(Any, interaction))
+    return interaction
+
+
+def _card_for_message(w: World, message_id: int) -> Any:
+    for card in w.channel.sent:
+        assert card.embed is not None
+        url = next(str(f.value) for f in card.embed.fields if f.name == "Message")
+        if url.endswith(f"/{message_id}"):
+            return card
+    raise AssertionError(f"no card for message {message_id}")
 
 
 def _undo_ids(card: Any) -> list[str]:
@@ -226,3 +250,51 @@ def test_with_kei_denying_everything_nothing_reaches_discord(tmp_path: Path) -> 
     assert len(w.kei.calls) == 2
     for card in w.channel.sent:
         assert _undo_ids(card) == []
+
+
+def _decide(w: World, message_id: int, button: str) -> _Interaction:
+    async def scenario() -> _Interaction:
+        await _post_the_set(w)
+        card = _card_for_message(w, message_id)
+        assert card.view is not None
+        custom_id = next(b.custom_id for b in card.view.children if b.custom_id.startswith(button))
+        return await press_flag(w.bot, custom_id, OWNER_USER_ID)
+
+    return asyncio.run(scenario())
+
+
+def test_approve_keeps_the_done_timeout_and_its_undo(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    interaction = _decide(w, 900000000000000001, "mod:approve:")  # sc-01: timed out
+    [edit] = interaction.response.message_edits
+    embed = edit["embed"]
+    action = next((str(f.value) for f in embed.fields if f.name == "Action"), None)
+    assert action is not None
+    assert action.startswith("timeout 1 h: done")
+    assert embed.footer.text == FOOTER_ACTED
+    assert edit["view"] is not None
+    assert [b.custom_id for b in edit["view"].children if b.custom_id.startswith("act:undo:")]
+
+
+def test_dismiss_keeps_the_done_timeout_and_its_undo(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    interaction = _decide(w, 900000000000000001, "mod:dismiss:")  # sc-01: timed out
+    [edit] = interaction.response.message_edits
+    embed = edit["embed"]
+    action = next((str(f.value) for f in embed.fields if f.name == "Action"), None)
+    assert action is not None
+    assert action.startswith("timeout 1 h: done")
+    assert embed.footer.text == FOOTER_ACTED
+    assert edit["view"] is not None
+    assert [b.custom_id for b in edit["view"].children if b.custom_id.startswith("act:undo:")]
+
+
+def test_deciding_a_card_with_no_action_keeps_it_without_undo(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    interaction = _decide(w, 900000000000000005, "mod:approve:")  # ot-01: card only
+    [edit] = interaction.response.message_edits
+    embed = edit["embed"]
+    assert next((f for f in embed.fields if f.name == "Action"), None) is None
+    assert embed.footer.text == FOOTER
+    assert edit["view"] is not None
+    assert not any(b.custom_id.startswith("act:undo:") for b in edit["view"].children)

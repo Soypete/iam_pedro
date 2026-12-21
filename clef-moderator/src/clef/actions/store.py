@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ..db import dt, ts
+from ..review.cards import ActionNote
 from .kei import AuthzResult
 from .model import ActionKind, PlannedAction
 from .plan import PriorLikely
@@ -34,6 +35,21 @@ class LoggedAction:
     undo_of: int | None
     undone_by: int | None
     at: datetime
+
+
+def action_note(logged: LoggedAction) -> ActionNote:
+    """One line for the card: what was tried, the outcome, and Kei's span id."""
+    what = logged.kind.value
+    if logged.kind is ActionKind.TIMEOUT:
+        hours = logged.duration_s / 3600
+        what = f"timeout {hours:g} h"
+    acted = logged.outcome == "done"
+    span = f"Kei span {logged.kei_span_id}" if logged.kei_span_id else "Kei not asked"
+    text = f"{what}: {logged.outcome} ({logged.kei_reason or '-'}; {span})"
+    if logged.undone_by is not None:
+        text += f"; undone (action {logged.undone_by})"
+    undoable = acted and logged.undone_by is None
+    return ActionNote(logged.action_id, text, acted, undoable)
 
 
 class ActionLog:

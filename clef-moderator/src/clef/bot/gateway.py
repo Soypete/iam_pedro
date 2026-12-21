@@ -16,12 +16,11 @@ from typing import Any, Protocol
 import discord
 from aiohttp import web
 
-from ..actions.model import ActionKind
 from ..actions.runner import ActionRunner
-from ..actions.store import LoggedAction
+from ..actions.store import action_note
 from ..ops.health import BotState, build_app, serve
 from ..policy import SELF_HARM, SELF_HARM_RESOURCES, Band, Decision, Flag, Route
-from ..review.cards import PHRASE_SOURCE, ActionNote, Card, build_card
+from ..review.cards import PHRASE_SOURCE, Card, build_card
 from ..review.model import NewFlag
 from ..review.service import ReviewService
 from ..safety.never import NeverAutomateError, missing_permissions, permission_violations
@@ -54,21 +53,6 @@ INVITE_PERMISSIONS = discord.Permissions(
     moderate_members=True,  # capped timeouts only, each authorized by Kei (deployment)
 )
 """No Manage Messages, Kick or Ban: the only sanction the bot can apply is a timeout."""
-
-
-def action_note(logged: LoggedAction) -> ActionNote:
-    """One line for the card: what was tried, the outcome, and Kei's span id."""
-    what = logged.kind.value
-    if logged.kind is ActionKind.TIMEOUT:
-        hours = logged.duration_s / 3600
-        what = f"timeout {hours:g} h"
-    acted = logged.outcome == "done"
-    span = f"Kei span {logged.kei_span_id}" if logged.kei_span_id else "Kei not asked"
-    text = f"{what}: {logged.outcome} ({logged.kei_reason or '-'}; {span})"
-    if logged.undone_by is not None:
-        text += f"; undone (action {logged.undone_by})"
-    undoable = acted and logged.undone_by is None
-    return ActionNote(logged.action_id, text, acted, undoable)
 
 
 def invite_url(application_id: int) -> str:

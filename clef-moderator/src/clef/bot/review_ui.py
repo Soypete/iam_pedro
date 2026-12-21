@@ -14,6 +14,8 @@ from typing import Any
 
 import discord
 
+from ..actions.runner import ActionRunner
+from ..actions.store import action_note
 from ..review.cards import UNDO_TEMPLATE, Card, build_card
 from ..review.model import CUSTOM_ID_TEMPLATE, Action, Outcome
 from ..review.service import ReviewService
@@ -73,8 +75,14 @@ class FlagButton(
             result.outcome.value,
         )
         if result.outcome is Outcome.RECORDED and result.flag is not None:
-            card = build_card(result.flag, review.owner_user_id)
-            await interaction.response.edit_message(embed=to_embed(card), view=None)
+            # Keep the logged action (and its Undo) on the card after the decision.
+            note = None
+            actions = getattr(interaction.client, "actions", None)
+            if isinstance(actions, ActionRunner):
+                logged = actions.logged(self.flag_id)
+                note = action_note(logged) if logged is not None else None
+            card = build_card(result.flag, review.owner_user_id, note)
+            await interaction.response.edit_message(embed=to_embed(card), view=to_view(card))
         else:
             await interaction.response.send_message(result.reply, ephemeral=True)
 
