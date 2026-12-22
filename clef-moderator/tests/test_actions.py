@@ -511,6 +511,32 @@ def test_undo_clears_the_timeout_through_kei_and_only_once(tmp_path: Path) -> No
     assert original.undone_by is not None
 
 
+class UnreachableAuthorizer(FakeAuthorizer):
+    async def authorize(self, action: PlannedAction) -> AuthzResult:
+        self.calls.append(action)
+        return AuthzResult(False, "offline-span", "proxy_unreachable")
+
+
+def test_new_action_fails_closed_when_kei_is_unreachable(tmp_path: Path) -> None:
+    r = rig(tmp_path)
+    r.executor._authorizer = UnreachableAuthorizer()
+    result = run(r.executor.execute(_timeout()))
+    assert result.outcome == "denied"
+    assert result.kei_reason == "proxy_unreachable"
+    assert not r.discord.touched
+
+
+@pytest.mark.xfail(strict=True, reason="Kei outage undo conflicts with PROGRESS.md D3")
+def test_owner_can_undo_when_kei_is_unreachable(tmp_path: Path) -> None:
+
+    r = rig(tmp_path)
+    original = run(r.executor.execute(_timeout()))
+    r.executor._authorizer = UnreachableAuthorizer()
+    done, _ = run(r.executor.undo(original.action_id, OWNER))
+    assert done
+    assert r.discord.timeouts[-1] == (GUILD, MEMBER, None)
+
+
 def test_undo_of_a_warning_posts_a_retraction(tmp_path: Path) -> None:
     r = rig(tmp_path)
     warn = PlannedAction(ActionKind.WARN, "nsfw", 1, GUILD, CHANNEL, 2, MEMBER)
