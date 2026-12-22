@@ -1,0 +1,88 @@
+{
+  "version": 3,
+  "_note": "Chosen by clef-eval tune on the tune split only; see the Chapter 6 notes.",
+  "tuning": {
+    "from": "v2.json",
+    "results": "v2.jsonl",
+    "split": "split-v1.json",
+    "changes": [
+      {
+        "category": "spam",
+        "before": 0.5,
+        "after": 0.5,
+        "reason": "kept: recall already 1.00"
+      },
+      {
+        "category": "scam",
+        "before": 0.5,
+        "after": 0.5,
+        "reason": "kept: recall already 1.00"
+      },
+      {
+        "category": "harassment",
+        "before": 0.5,
+        "after": 0.35,
+        "reason": "lowered: recall 0.50 -> 1.00, precision 0.50 on the tune split"
+      },
+      {
+        "category": "hate",
+        "before": 0.5,
+        "after": 0.5,
+        "reason": "kept: fewer than 2 labelled examples in the tune split"
+      },
+      {
+        "category": "nsfw",
+        "before": 0.5,
+        "after": 0.5,
+        "reason": "kept: fewer than 2 labelled examples in the tune split"
+      },
+      {
+        "category": "self_harm",
+        "before": 0.3,
+        "after": 0.3,
+        "reason": "kept: fewer than 2 labelled examples in the tune split"
+      }
+    ]
+  },
+  "categories": {
+    "spam": {
+      "question": "spam",
+      "likely": 0.85,
+      "needs_human": 0.5
+    },
+    "scam": {
+      "question": "scam",
+      "likely": 0.85,
+      "needs_human": 0.5
+    },
+    "harassment": {
+      "question": "harassment",
+      "likely": 0.85,
+      "needs_human": 0.35
+    },
+    "hate": {
+      "question": "hate",
+      "likely": 0.85,
+      "needs_human": 0.5
+    },
+    "nsfw": {
+      "question": "nsfw",
+      "likely": 0.85,
+      "needs_human": 0.5
+    },
+    "self_harm": {
+      "question": "self_harm",
+      "likely": 0.85,
+      "needs_human": 0.3
+    }
+  },
+  "off_topic": {
+    "question": "topic",
+    "option": "off_topic",
+    "needs_human": 0.85
+  },
+  "severity": {
+    "question": "severity",
+    "needs_human": 2.0
+  }
+}

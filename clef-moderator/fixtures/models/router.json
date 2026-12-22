@@ -1,0 +1,6 @@
+{
+  "data": [
+    {"id": "clef", "status": {"value": "unloaded"}},
+    {"id": "qwen3.8-27b", "status": {"value": "loaded"}}
+  ]
+}

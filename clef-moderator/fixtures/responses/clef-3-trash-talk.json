@@ -1,0 +1,39 @@
+{
+  "model": "clef",
+  "answers": {
+    "scam": {
+      "type": "noul",
+      "noul": 0.00514504495817947
+    },
+    "topic": {
+      "type": "choice",
+      "choice": "off_topic",
+      "probabilities": {
+        "off_topic": 0.9753949219221285,
+        "on_topic": 0.024605078077871417
+      },
+      "confidence": 0.950789843844257
+    },
+    "severity": {
+      "type": "score",
+      "score": 2.2009431291629027,
+      "legend": {
+        "0": "none",
+        "1": "low",
+        "2": "medium",
+        "3": "high"
+      },
+      "probabilities": {
+        "0": 0.04877120430218264,
+        "1": 0.15667565682352402,
+        "2": 0.3393919442835013,
+        "3": 0.455161194590792
+      },
+      "confidence": 0.2009431291629027
+    }
+  },
+  "usage": {
+    "input_tokens": 333,
+    "output_tokens": 0
+  }
+}

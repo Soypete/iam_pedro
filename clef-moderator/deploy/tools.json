@@ -1,0 +1,34 @@
+{
+  "schema": "kei.tool-manifest/v4",
+  "sync_mode": "merge",
+  "tools": [
+    {
+      "name": "discord.timeout_member",
+      "service": "discord",
+      "source": "discord",
+      "operation_class": "write",
+      "route": {
+        "harness_executor": {
+          "executor": "clef-moderator",
+          "registration": "discord.timeout_member"
+        }
+      },
+      "description": "Set or clear a temporary Discord member timeout. Never a ban or kick.",
+      "enabled": true
+    },
+    {
+      "name": "discord.post_warning",
+      "service": "discord",
+      "source": "discord",
+      "operation_class": "write",
+      "route": {
+        "harness_executor": {
+          "executor": "clef-moderator",
+          "registration": "discord.post_warning"
+        }
+      },
+      "description": "Reply to one message with a short moderation notice, or withdraw one.",
+      "enabled": true
+    }
+  ]
+}
