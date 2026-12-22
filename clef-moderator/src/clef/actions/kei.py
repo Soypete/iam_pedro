@@ -107,6 +107,7 @@ class AuthzResult:
     session_id: str = ""
     policy_id: str = ""
     policy_bundle_version: str = ""
+    unavailable: bool = False
 
 
 class Authorizer(Protocol):
@@ -166,8 +167,14 @@ class KeiProxyAuthorizer:
                 if not isinstance(data, dict):
                     raise KeiError("malformed_response", f"{path}: not an object")
                 return resp.status, data
-        except (aiohttp.ClientError, TimeoutError, OSError) as err:
+        except (aiohttp.ClientConnectorError, TimeoutError) as err:
+            if isinstance(err, aiohttp.ClientConnectorError) and not isinstance(
+                err.os_error, (FileNotFoundError, ConnectionRefusedError)
+            ):
+                raise KeiError("proxy_error", type(err).__name__) from None
             raise KeiError("proxy_unreachable", type(err).__name__) from None
+        except (aiohttp.ClientError, OSError) as err:
+            raise KeiError("proxy_error", type(err).__name__) from None
 
     async def register_tools(self) -> dict[str, Any]:
         status, body = await self._request("POST", "/v1/tools:register", tool_manifest())
@@ -197,7 +204,13 @@ class KeiProxyAuthorizer:
             return await self._authorize(action, span_id, retry=True)
         except KeiError as err:
             log.error("kei authorize failed closed for flag %s: %s", action.flag_id, err.code)
-            return AuthzResult(False, span_id, err.code, self._session_id or "")
+            return AuthzResult(
+                False,
+                span_id,
+                err.code,
+                self._session_id or "",
+                unavailable=err.code == "proxy_unreachable",
+            )
 
     async def _authorize(self, action: PlannedAction, span_id: str, retry: bool) -> AuthzResult:
         session_id = self._session_id or await self.open_session()

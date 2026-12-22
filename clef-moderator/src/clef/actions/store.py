@@ -37,6 +37,7 @@ class LoggedAction:
     undo_of: int | None
     undone_by: int | None
     at: datetime
+    undo_kei_reason: str | None = None
 
 
 def action_note(logged: LoggedAction) -> ActionNote:
@@ -55,6 +56,9 @@ def action_note(logged: LoggedAction) -> ActionNote:
     text = f"{what}: {logged.outcome} ({logged.kei_reason or '-'}; {span})"
     if logged.undone_by is not None:
         text += f"; undone (action {logged.undone_by})"
+        if logged.undo_kei_reason and logged.undo_kei_reason.startswith("without_permit:"):
+            reason = logged.undo_kei_reason.removeprefix("without_permit:")
+            text += f"; done without a permit ({reason})"
     undoable = acted and logged.undone_by is None
     return ActionNote(logged.action_id, text, acted, undoable)
 
@@ -173,6 +177,13 @@ class ActionLog:
     def _row(self, row: sqlite3.Row) -> LoggedAction:
         at = dt(row["at"])
         assert at is not None
+        undo = (
+            self.conn.execute(
+                "SELECT kei_reason FROM actions WHERE action_id = ?", (row["undone_by"],)
+            ).fetchone()
+            if row["undone_by"] is not None
+            else None
+        )
         return LoggedAction(
             action_id=row["action_id"],
             flag_id=row["flag_id"],
@@ -191,6 +202,15 @@ class ActionLog:
             undo_of=row["undo_of"],
             undone_by=row["undone_by"],
             at=at,
+            undo_kei_reason=undo["kei_reason"] if undo else None,
+        )
+
+    def has_started_undo(self, action_id: int) -> bool:
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM actions WHERE undo_of = ? AND outcome = 'started'", (action_id,)
+            ).fetchone()
+            is not None
         )
 
     def get(self, action_id: int) -> LoggedAction | None:

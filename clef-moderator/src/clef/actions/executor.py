@@ -97,6 +97,8 @@ class ActionExecutor:
             return False, "Nothing to undo: the action did not happen."
         if original.undone_by is not None:
             return False, "Already undone."
+        if self.log.has_started_undo(action_id):
+            return False, "Previous undo result unknown; check Discord."
         reverse = PlannedAction(
             kind=UNDO_OF[original.kind],
             category=original.category,
@@ -125,7 +127,8 @@ class ActionExecutor:
         undo_of: int | None = None,
         actor: int | None = None,
     ) -> int:
-        if not authz.permitted:
+        outage_undo = undo_of is not None and authz.unavailable and not authz.permitted
+        if not authz.permitted and not outage_undo:
             log.warning(
                 "kei denied %s for flag %s: %s (span %s)",
                 action.kind.value,
@@ -134,6 +137,8 @@ class ActionExecutor:
                 authz.span_id,
             )
             return self.log.record(action, "denied", now, authz, undo_of=undo_of, actor_id=actor)
+        if outage_undo:
+            authz = replace(authz, reason=f"without_permit:{authz.reason}")
         # The row before the Discord call: a crash in between must not look like
         # "never tried". The result updates this same row; it never gets a second.
         action_id = self.log.start(action, now, authz, undo_of=undo_of, actor_id=actor)

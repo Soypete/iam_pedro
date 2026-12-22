@@ -514,7 +514,7 @@ def test_undo_clears_the_timeout_through_kei_and_only_once(tmp_path: Path) -> No
 class UnreachableAuthorizer(FakeAuthorizer):
     async def authorize(self, action: PlannedAction) -> AuthzResult:
         self.calls.append(action)
-        return AuthzResult(False, "offline-span", "proxy_unreachable")
+        return AuthzResult(False, "offline-span", "proxy_unreachable", unavailable=True)
 
 
 def test_new_action_fails_closed_when_kei_is_unreachable(tmp_path: Path) -> None:
@@ -526,7 +526,6 @@ def test_new_action_fails_closed_when_kei_is_unreachable(tmp_path: Path) -> None
     assert not r.discord.touched
 
 
-@pytest.mark.xfail(strict=True, reason="Kei outage undo conflicts with PROGRESS.md D3")
 def test_owner_can_undo_when_kei_is_unreachable(tmp_path: Path) -> None:
 
     r = rig(tmp_path)
@@ -535,6 +534,58 @@ def test_owner_can_undo_when_kei_is_unreachable(tmp_path: Path) -> None:
     done, _ = run(r.executor.undo(original.action_id, OWNER))
     assert done
     assert r.discord.timeouts[-1] == (GUILD, MEMBER, None)
+    undo = r.executor.log.get(original.action_id)
+    assert undo is not None
+    assert undo.undone_by is not None
+    record = r.executor.log.get(undo.undone_by)
+    assert record is not None
+    assert record.kei_reason == "without_permit:proxy_unreachable"
+    assert "without a permit" in action_note(undo).text
+
+
+@pytest.mark.parametrize(
+    "reason", ["no_matching_permit", "malformed_response", "proxy_unreachable"]
+)
+def test_undo_without_trusted_outage_is_denied(tmp_path: Path, reason: str) -> None:
+    class Denied(FakeAuthorizer):
+        async def authorize(self, action: PlannedAction) -> AuthzResult:
+            return AuthzResult(False, "span", reason)
+
+    r = rig(tmp_path)
+    original = run(r.executor.execute(_timeout()))
+    r.executor._authorizer = Denied()
+    done, _ = run(r.executor.undo(original.action_id, OWNER))
+    assert not done
+    assert len(r.discord.timeouts) == 1
+
+
+def test_outage_undo_requires_owner_and_record(tmp_path: Path) -> None:
+    r = rig(tmp_path)
+    original = run(r.executor.execute(_timeout()))
+    r.executor._authorizer = UnreachableAuthorizer()
+    assert not run(r.executor.undo(original.action_id, MEMBER))[0]
+    assert not run(r.executor.undo(9999, OWNER))[0]
+    assert len(r.discord.timeouts) == 1
+
+
+def test_outage_undo_crash_after_log_before_discord(tmp_path: Path) -> None:
+    r = rig(tmp_path)
+    original = run(r.executor.execute(_timeout()))
+    r.executor._authorizer = UnreachableAuthorizer()
+
+    class CrashBeforeCall(FakeDiscord):
+        async def set_timeout(
+            self, guild_id: int, user_id: int, until: datetime | None, reason: str
+        ) -> None:
+            raise SystemExit(1)
+
+    r.executor._discord = CrashBeforeCall()
+    with pytest.raises(SystemExit):
+        run(r.executor.undo(original.action_id, OWNER))
+    row = r.store.conn.execute(
+        "SELECT outcome, kei_reason FROM actions WHERE undo_of = ?", (original.action_id,)
+    ).fetchone()
+    assert tuple(row) == ("started", "without_permit:proxy_unreachable")
 
 
 def test_undo_of_a_warning_posts_a_retraction(tmp_path: Path) -> None:
