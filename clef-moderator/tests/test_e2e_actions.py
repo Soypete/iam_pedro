@@ -276,6 +276,39 @@ def test_approve_keeps_the_done_timeout_and_its_undo(tmp_path: Path) -> None:
     assert [b.custom_id for b in edit["view"].children if b.custom_id.startswith("act:undo:")]
 
 
+def test_daily_purge_clears_card_but_keeps_action_and_undo(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    interaction = _decide(w, 900000000000000001, "mod:approve:")
+    [decision_edit] = interaction.response.message_edits
+    flag_row = w.bot.review.store.conn.execute(
+        "SELECT flag_id, card_message_id FROM flags WHERE message_id = ?", (900000000000000001,)
+    ).fetchone()
+    edits: list[dict[str, Any]] = []
+
+    class CardMessage:
+        async def edit(self, **kwargs: Any) -> None:
+            edits.append(kwargs)
+
+    async def fetch(message_id: int) -> CardMessage:
+        assert message_id == flag_row["card_message_id"]
+        return CardMessage()
+
+    cast(Any, w.channel).fetch_message = fetch
+    assert decision_edit["embed"].description != "(message text deleted under the retention rule)"
+    w.bot._last_purge = None
+    w.bot._clock = lambda: NOW + timedelta(days=31)
+    asyncio.run(w.bot.tick(cast(Any, w.channel)))
+    [edit] = edits
+    assert "deleted" in edit["embed"].description
+    assert any(f.name == "Decision" for f in edit["embed"].fields)
+    assert any(f.name == "Action" and "done" in f.value for f in edit["embed"].fields)
+    assert any(b.custom_id.startswith("act:undo:") for b in edit["view"].children)
+    row = w.bot.review.store.conn.execute(
+        "SELECT card_text_cleared_at FROM flags WHERE flag_id = ?", (flag_row["flag_id"],)
+    ).fetchone()
+    assert row["card_text_cleared_at"] is not None
+
+
 def test_dismiss_keeps_the_done_timeout_and_its_undo(tmp_path: Path) -> None:
     w = world(tmp_path)
     interaction = _decide(w, 900000000000000001, "mod:dismiss:")  # sc-01: timed out

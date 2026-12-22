@@ -4,6 +4,8 @@
 
 Use the disclosure check before watching a channel. Once the bot is running, the purge audit tells you whether text is overdue and the weekly report shows how often the owner approves the cards.
 
+After a decision and the retention period, the daily bot purge removes the database text and edits the bot's review card to remove its excerpt. Decisions, action records and Undo remain. A failed card edit stays pending and is retried on the next daily purge, including cards whose database text was purged before this feature. The purge report and `clef-purge --check` identify pending cards. The standalone `clef-purge` command only purges the database; the running bot performs Discord edits. The bot uses its existing review-channel permissions to edit its own messages.
+
 ```bash
 cd projects/clef-moderator/steps/08-live-with-care/solution
 uv sync --frozen

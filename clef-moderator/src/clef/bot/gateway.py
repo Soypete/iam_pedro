@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
@@ -26,7 +27,7 @@ from ..review.service import ReviewService
 from ..safety.never import NeverAutomateError, missing_permissions, permission_violations
 from ..safety.outbox import ReviewOutbox
 from ..safety.phrases import SelfHarmPhrases
-from ..scoring.purge import purge
+from ..scoring.purge import purge, purge_cards
 from ..scoring.queue import SqliteQueue
 from ..scoring.scorer import Scorer, WindowReport
 from .config import BotConfig
@@ -218,6 +219,18 @@ class ModeratorBot(discord.Client):
             result = purge(
                 self.review.store.conn, now=now, retention_days=self.config.retention_days
             )
+
+            async def clear_card(flag: Any) -> None:
+                note = None
+                if self.actions is not None:
+                    logged = self.actions.logged(flag.flag_id)
+                    note = action_note(logged) if logged is not None else None
+                await self._outbox(channel).clear_card(
+                    flag.card_message_id, build_card(flag, self.config.owner_user_id, note)
+                )
+
+            pending = await purge_cards(self.review.store, clear_card)
+            result = replace(result, cards_pending=pending)
             log.info("retention purge: %s", result.render())
             self._last_purge = now
         await self.post_pending(channel)

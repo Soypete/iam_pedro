@@ -157,6 +157,11 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE UNIQUE INDEX actions_one_auto_per_flag ON actions(flag_id) WHERE undo_of IS NULL;
     CREATE INDEX actions_by_user ON actions(user_id, kind, at);
     """,
+    # 7: historical purges also need their Discord card checked once.
+    """
+    ALTER TABLE flags ADD COLUMN card_text_cleared_at TEXT;
+    ALTER TABLE purge_runs ADD COLUMN cards_pending INTEGER NOT NULL DEFAULT 0;
+    """,
 )
 
 

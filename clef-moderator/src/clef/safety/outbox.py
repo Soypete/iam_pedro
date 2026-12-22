@@ -41,6 +41,20 @@ class ReviewOutbox:
         )
         return int(sent.id)
 
+    async def clear_card(self, message_id: int, card: Card) -> None:
+        """Edit our own review message; a deleted message is already clear."""
+        self._check_channel()
+        try:
+            message = await self._channel.fetch_message(message_id)
+            await message.edit(
+                content=card.content,
+                embed=to_embed(card),
+                view=to_view(card),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.NotFound:
+            return
+
     async def send_owner_note(self, text: str) -> int:
         """A plain note in the review channel that pings the owner (reminders)."""
         self._check_channel()

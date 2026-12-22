@@ -13,9 +13,10 @@ is overdue.
 from __future__ import annotations
 
 import argparse
+import logging
 import sqlite3
 import sys
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,16 +24,22 @@ from pathlib import Path
 from ..bot.config import ConfigError, load_config
 from ..care.retention import audit_retention
 from ..db import connect, ts
+from ..review.model import StoredFlag
+from ..review.store import ReviewStore
+
+log = logging.getLogger("clef.purge")
 
 
 @dataclass(frozen=True)
 class PurgeReport:
     flag_texts_deleted: int
     jobs_expired: int
+    cards_pending: int = 0
 
     def render(self) -> str:
         return (
             f"deleted text of {self.flag_texts_deleted} flag(s), expired {self.jobs_expired} job(s)"
+            f" (database); {self.cards_pending} Discord card(s) pending cleanup"
         )
 
 
@@ -52,11 +59,50 @@ def purge(conn: sqlite3.Connection, *, now: datetime, retention_days: int) -> Pu
             (ts(now), cutoff),
         )
         jobs = conn.execute("DELETE FROM jobs WHERE enqueued_at <= ?", (cutoff,)).rowcount
+        pending = pending_cards(conn)
         conn.execute(
-            "INSERT INTO purge_runs (at, flag_texts_deleted, jobs_expired) VALUES (?, ?, ?)",
-            (ts(now), flags, jobs),
+            "INSERT INTO purge_runs (at, flag_texts_deleted, jobs_expired, cards_pending) "
+            "VALUES (?, ?, ?, ?)",
+            (ts(now), flags, jobs, pending),
         )
-    return PurgeReport(flags, jobs)
+    return PurgeReport(flags, jobs, pending)
+
+
+def pending_cards(conn: sqlite3.Connection) -> int:
+    return int(
+        conn.execute(
+            "SELECT count(*) FROM flags WHERE text IS NULL AND text_deleted_at IS NOT NULL "
+            "AND card_message_id IS NOT NULL AND card_text_cleared_at IS NULL"
+        ).fetchone()[0]
+    )
+
+
+async def purge_cards(store: ReviewStore, edit: Callable[[StoredFlag], Awaitable[None]]) -> int:
+    rows = store.conn.execute(
+        "SELECT flag_id FROM flags WHERE text IS NULL AND text_deleted_at IS NOT NULL "
+        "AND card_message_id IS NOT NULL AND card_text_cleared_at IS NULL ORDER BY flag_id"
+    ).fetchall()
+    for row in rows:
+        flag = store.get(row["flag_id"])
+        if flag is None:
+            continue
+        try:
+            await edit(flag)
+        except Exception:
+            log.exception("could not clear review card for flag %s", flag.flag_id)
+            continue
+        with store.conn:
+            store.conn.execute(
+                "UPDATE flags SET card_text_cleared_at = ? WHERE flag_id = ?",
+                (ts(datetime.now(UTC)), flag.flag_id),
+            )
+    pending = pending_cards(store.conn)
+    with store.conn:
+        store.conn.execute(
+            "UPDATE purge_runs SET cards_pending = ? WHERE id = (SELECT max(id) FROM purge_runs)",
+            (pending,),
+        )
+    return pending
 
 
 def main(argv: Sequence[str] | None = None) -> int:
