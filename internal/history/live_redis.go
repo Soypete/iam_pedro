@@ -106,6 +106,7 @@ func vecKey(channel string) string { return keyPrefix + ":vec:" + channel }
 // transactional pipeline (one round trip) so a message is either fully indexed
 // or not at all.
 func (s *RedisLiveStore) Add(ctx context.Context, msg Message) error {
+	msg.User = NormalizeUser(msg.User)
 	if msg.ID == "" {
 		return fmt.Errorf("message ID is required")
 	}
@@ -247,13 +248,17 @@ func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID s
 	return nil
 }
 
-// DeleteUser removes all live messages authored by user in this channel.
-func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) error {
+// DeleteUser removes all live messages authored by user in this channel,
+// matching the username case-insensitively (both sides go through
+// NormalizeUser). It returns the number of messages removed.
+func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (int, error) {
+	user = NormalizeUser(user)
 	ids, err := s.client.SMembers(ctx, channelSetKey(channel)).Result()
 	if err != nil {
-		return fmt.Errorf("list channel ids: %w", err)
+		return 0, fmt.Errorf("list channel ids: %w", err)
 	}
 
+	removed := 0
 	var keys []string
 	for _, id := range ids {
 		m, err := s.loadMessage(ctx, channel, id)
@@ -261,31 +266,32 @@ func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) e
 			if errors.Is(err, errMessageNotFound) {
 				continue
 			}
-			return err
+			return 0, err
 		}
 		if m.User != user {
 			continue
 		}
 		keys = append(keys, msgKey(channel, id))
 		if err := s.client.VRem(ctx, vecKey(channel), id).Err(); err != nil {
-			return fmt.Errorf("remove from vector set: %w", err)
+			return 0, fmt.Errorf("remove from vector set: %w", err)
 		}
 		if err := s.client.SRem(ctx, channelSetKey(channel), id).Err(); err != nil {
-			return fmt.Errorf("remove from channel set: %w", err)
+			return 0, fmt.Errorf("remove from channel set: %w", err)
 		}
 		if m.StreamID != "" {
 			if err := s.client.SRem(ctx, streamSetKey(channel, m.StreamID), id).Err(); err != nil {
-				return fmt.Errorf("remove from stream set: %w", err)
+				return 0, fmt.Errorf("remove from stream set: %w", err)
 			}
 		}
+		removed++
 	}
 
 	if len(keys) > 0 {
 		if err := s.client.Del(ctx, keys...).Err(); err != nil {
-			return fmt.Errorf("delete user messages: %w", err)
+			return 0, fmt.Errorf("delete user messages: %w", err)
 		}
 	}
-	return nil
+	return removed, nil
 }
 
 // loadMessage reads a single message hash. A missing (expired) hash yields an

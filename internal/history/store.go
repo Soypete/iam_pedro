@@ -55,8 +55,10 @@ type LiveStore interface {
 	// this stream. It never removes a message that was not in the snapshot the
 	// caller passed, so a message added after the snapshot is read survives.
 	RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error
-	// DeleteUser removes all live messages authored by user in this channel.
-	DeleteUser(ctx context.Context, channel, user string) error
+	// DeleteUser removes all live messages authored by user in this channel,
+	// matching the username case-insensitively (via NormalizeUser). It returns
+	// the number of messages removed.
+	DeleteUser(ctx context.Context, channel, user string) (int, error)
 }
 
 // LiveSource is the read/clear subset of LiveStore that the Compactor uses.

@@ -130,11 +130,11 @@ func groupByConcept(messages []Message) map[ConceptID][]Message {
 	return groups
 }
 
-// distinctUsers returns the sorted unique users in messages.
+// distinctUsers returns the sorted unique, normalized users in messages.
 func distinctUsers(messages []Message) []string {
 	seen := make(map[string]struct{}, len(messages))
 	for _, m := range messages {
-		seen[m.User] = struct{}{}
+		seen[NormalizeUser(m.User)] = struct{}{}
 	}
 	out := make([]string, 0, len(seen))
 	for u := range seen {

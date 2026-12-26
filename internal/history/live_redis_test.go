@@ -527,8 +527,14 @@ func TestRedisLiveStore_DeleteUser(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := store.DeleteUser(ctx, "soypetetech", "alice"); err != nil {
+	// "ALICE" must match the stored (normalized) "alice" and remove both of
+	// her messages.
+	removed, err := store.DeleteUser(ctx, "soypetetech", "ALICE")
+	if err != nil {
 		t.Fatalf("DeleteUser: %v", err)
+	}
+	if removed != 2 {
+		t.Errorf("expected 2 messages removed, got %d", removed)
 	}
 
 	got, err := store.StreamMessages(ctx, "soypetetech", "s1")
@@ -597,7 +603,7 @@ func TestRedisLiveStore_PropagatesTransientError(t *testing.T) {
 	if _, err := store.Search(ctx, "soypetetech", []float32{1, 0}, 10); err == nil {
 		t.Error("expected transient error to be propagated from Search")
 	}
-	if err := store.DeleteUser(ctx, "soypetetech", "u"); err == nil {
+	if _, err := store.DeleteUser(ctx, "soypetetech", "u"); err == nil {
 		t.Error("expected transient error to be propagated from DeleteUser")
 	}
 }
@@ -679,7 +685,7 @@ func TestRedisLiveStore_RealRedis(t *testing.T) {
 		t.Errorf("expected top result r1, got %+v", got)
 	}
 
-	if err := store.DeleteUser(ctx, channel, "alice"); err != nil {
+	if _, err := store.DeleteUser(ctx, channel, "alice"); err != nil {
 		t.Fatalf("delete user: %v", err)
 	}
 	remaining, err := store.StreamMessages(ctx, channel, streamID)

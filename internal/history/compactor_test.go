@@ -50,7 +50,7 @@ func (f *fakeLive) RemoveMessages(_ context.Context, channel, streamID string, i
 	f.messages[key] = keep
 	return nil
 }
-func (f *fakeLive) DeleteUser(_ context.Context, _ string, _ string) error { return nil }
+func (f *fakeLive) DeleteUser(_ context.Context, _ string, _ string) (int, error) { return 0, nil }
 
 func sliceContains(ss []string, s string) bool {
 	for _, x := range ss {

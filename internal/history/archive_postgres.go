@@ -72,15 +72,20 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 
 	for _, sum := range summaries {
 		// An empty embedding is stored as NULL (not vector-searchable); a
-		// non-empty one is validated to EmbeddingDim above.
+		// non-empty one is validated to EmbeddingDim above. Users are stored
+		// normalized so DeleteUser can match them exactly.
 		var embedding any
 		if len(sum.Embedding) > 0 {
 			embedding = vectorLiteral(sum.Embedding)
 		}
+		users := make([]string, len(sum.Users))
+		for i, u := range sum.Users {
+			users[i] = NormalizeUser(u)
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO session_summaries (channel, stream_id, concept_id, summary, embedding, message_count, users)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			session.Channel, session.StreamID, string(sum.ConceptID), sum.Text, embedding, sum.MessageCount, pq.Array(sum.Users)); err != nil {
+			session.Channel, session.StreamID, string(sum.ConceptID), sum.Text, embedding, sum.MessageCount, pq.Array(users)); err != nil {
 			return fmt.Errorf("insert summary %s: %w", sum.ConceptID, err)
 		}
 	}
@@ -146,10 +151,12 @@ type summaryRow struct {
 // again and bring the deleted content back. It returns the number of summary
 // rows removed.
 func (s *PostgresArchiveStore) DeleteUser(ctx context.Context, channel, user string) (int, error) {
+	// Users are stored normalized (see WriteSession), so normalize the input
+	// and match exactly.
 	res, err := s.db.ExecContext(ctx, `
 		DELETE FROM session_summaries
 		WHERE channel = $1 AND EXISTS (
-			SELECT 1 FROM unnest(users) AS u WHERE lower(u) = lower($2))`, channel, user)
+			SELECT 1 FROM unnest(users) AS u WHERE u = $2)`, channel, NormalizeUser(user))
 	if err != nil {
 		return 0, fmt.Errorf("delete user summaries: %w", err)
 	}

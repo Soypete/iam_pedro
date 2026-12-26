@@ -5,10 +5,18 @@
 package history
 
 import (
+	"strings"
 	"time"
 
 	"github.com/Soypete/twitch-llm-bot/internal/ontology"
 )
+
+// NormalizeUser is the single username-normalization policy: lowercase and
+// trim. Every user is stored normalized (Add and Summary.Users) and every
+// DeleteUser normalizes its input, so matching is exact and case-insensitive.
+func NormalizeUser(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
 
 // ConceptID is an ontology concept in its canonical prefixed-name form
 // (e.g. "sw:Go"). It is the ontology package's validated type, so a value can
