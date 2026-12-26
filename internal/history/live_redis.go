@@ -328,7 +328,7 @@ func toVector(v []float32) redis.Vector {
 	return &redis.VectorValues{Val: f64}
 }
 
-func marshalStrings(ss []string) (string, error) {
+func marshalStrings(ss []ConceptID) (string, error) {
 	if len(ss) == 0 {
 		return "[]", nil
 	}

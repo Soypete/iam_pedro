@@ -300,3 +300,25 @@ func TestLoader_SubClassOfAngleBracketIRI(t *testing.T) {
 		t.Errorf("expected child SubClassOf %q, got %q", parent.URI, child.SubClassOf)
 	}
 }
+
+func TestCanonicalConceptID(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"prefixed name", "sw:Go", "sw:Go"},
+		{"trims angle brackets", "<sw:Go>", "sw:Go"},
+		{"trims whitespace", "  sw:Go  ", "sw:Go"},
+		{"empty", "", ""},
+		{"only brackets", "<>", ""},
+		{"only whitespace", "   ", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := CanonicalConceptID(tt.in); got != tt.want {
+				t.Errorf("CanonicalConceptID(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}

@@ -276,7 +276,7 @@ func testMsg(id, user, stream string, embedding []float32, at time.Time) Message
 		StreamID:  stream,
 		User:      user,
 		Text:      "hello " + id,
-		Concepts:  []string{"sw:Go"},
+		Concepts:  []ConceptID{"sw:Go"},
 		Embedding: embedding,
 		Time:      at,
 	}
@@ -583,13 +583,13 @@ func TestRedisLiveStore_RealRedis(t *testing.T) {
 
 	if err := store.Add(ctx, Message{
 		ID: "r1", Channel: channel, StreamID: streamID, User: "alice",
-		Text: "golang", Concepts: []string{"sw:Go"}, Embedding: []float32{1, 0}, Time: time.Now(),
+		Text: "golang", Concepts: []ConceptID{"sw:Go"}, Embedding: []float32{1, 0}, Time: time.Now(),
 	}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 	if err := store.Add(ctx, Message{
 		ID: "r2", Channel: channel, StreamID: streamID, User: "bob",
-		Text: "python", Concepts: []string{"sw:Py"}, Embedding: []float32{0, 1}, Time: time.Now(),
+		Text: "python", Concepts: []ConceptID{"sw:Py"}, Embedding: []float32{0, 1}, Time: time.Now(),
 	}); err != nil {
 		t.Fatalf("add: %v", err)
 	}

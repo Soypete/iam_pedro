@@ -6,25 +6,31 @@ package history
 
 import "time"
 
+// ConceptID identifies an ontology concept in Pedro's canonical prefixed-name
+// form (e.g. "sw:Go").
+type ConceptID string
+
 // EmbeddingDim is the dimension of every stored embedding
 // (nomic-embed-text-v1.5). WriteSession rejects non-empty embeddings of any
 // other length before touching the database.
 const EmbeddingDim = 768
 
 // Uncategorized is the concept ID used for messages that matched no ontology
-// concept, so they are still grouped and summarized rather than dropped.
-const Uncategorized = ""
+// concept, so they are still grouped and summarized rather than dropped. It is
+// a non-empty, reserved ID so it is distinguishable from an invalid (empty)
+// concept ID, which WriteSession rejects.
+const Uncategorized ConceptID = "pedro:Uncategorized"
 
 // Message is a single live chat message.
 type Message struct {
-	ID        string    // unique message ID (e.g. a UUID)
-	Channel   string    // Twitch channel the message was sent in (e.g. "soypetetech")
-	StreamID  string    // identifies the stream session the message belongs to
-	User      string    // username of the sender
-	Text      string    // message text
-	Concepts  []string  // ontology concept IDs (e.g. sw:Go); empty means none
-	Embedding []float32 // embedding of Text
-	Time      time.Time // when the message was sent
+	ID        string      // unique message ID (e.g. a UUID)
+	Channel   string      // Twitch channel the message was sent in (e.g. "soypetetech")
+	StreamID  string      // identifies the stream session the message belongs to
+	User      string      // username of the sender
+	Text      string      // message text
+	Concepts  []ConceptID // ontology concept IDs (e.g. sw:Go); empty means none
+	Embedding []float32   // embedding of Text
+	Time      time.Time   // when the message was sent
 }
 
 // StreamSession is the metadata for a compacted stream.
@@ -40,7 +46,7 @@ type StreamSession struct {
 type Summary struct {
 	StreamID     string    // stream this summary belongs to
 	Channel      string    // Twitch channel
-	ConceptID    string    // the concept this summary is about (Uncategorized if none)
+	ConceptID    ConceptID // the concept this summary is about (Uncategorized if none)
 	Text         string    // the summary text
 	Embedding    []float32 // embedding of Text
 	MessageCount int       // how many messages were in this group

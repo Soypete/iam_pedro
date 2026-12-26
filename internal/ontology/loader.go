@@ -46,6 +46,17 @@ func NewLoader() *Loader {
 	}
 }
 
+// CanonicalConceptID normalizes a concept identifier to Pedro's canonical
+// prefixed-name form (e.g. "sw:Go") by trimming surrounding angle brackets and
+// whitespace. It returns "" for an empty value so callers can reject it. The
+// prefixed-name form is the current choice; how full IRIs reduce to a canonical
+// prefix is an open owner decision.
+func CanonicalConceptID(uri string) string {
+	s := strings.TrimSpace(uri)
+	s = strings.Trim(s, "<>")
+	return strings.TrimSpace(s)
+}
+
 // LoadTTL opens the TTL file at filepath and loads it via Load.
 func (l *Loader) LoadTTL(filepath string) error {
 	file, err := os.Open(filepath)
@@ -72,7 +83,7 @@ func (l *Loader) Load(r io.Reader) error {
 		if strings.Contains(line, "a skos:Concept") || strings.Contains(line, "a owl:Class") {
 			parts := strings.Fields(line)
 			if len(parts) >= 1 {
-				currentURI = strings.Trim(strings.TrimSuffix(parts[0], " a"), "<>")
+				currentURI = CanonicalConceptID(parts[0])
 				currentClass = Class{URI: currentURI}
 			}
 			continue

@@ -56,7 +56,7 @@ type Embedder interface {
 // Summarizer compacts a group of messages about one concept into a single
 // summary string.
 type Summarizer interface {
-	Summarize(ctx context.Context, conceptID string, messages []Message) (string, error)
+	Summarize(ctx context.Context, conceptID ConceptID, messages []Message) (string, error)
 }
 
 // Compactor moves a stream's live messages into the archive at stream end.

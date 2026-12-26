@@ -91,8 +91,8 @@ func (c *defaultCompactor) Compact(ctx context.Context, channel, streamID string
 
 // groupByConcept buckets each message under every concept it matches, or under
 // Uncategorized when it matches none.
-func groupByConcept(messages []Message) map[string][]Message {
-	groups := make(map[string][]Message)
+func groupByConcept(messages []Message) map[ConceptID][]Message {
+	groups := make(map[ConceptID][]Message)
 	for _, m := range messages {
 		if len(m.Concepts) == 0 {
 			groups[Uncategorized] = append(groups[Uncategorized], m)

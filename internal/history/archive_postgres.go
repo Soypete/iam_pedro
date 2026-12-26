@@ -31,9 +31,12 @@ var _ ArchiveStore = (*PostgresArchiveStore)(nil)
 // session compacted, and any later WriteSession for the same stream is a
 // no-op, so a re-run can never replace or shrink the archive.
 func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error {
-	// Validate embedding dimensions before opening a transaction so a bad
-	// batch fails fast without touching the database.
+	// Validate concept IDs and embedding dimensions before opening a
+	// transaction so a bad batch fails fast without touching the database.
 	for i, sum := range summaries {
+		if sum.ConceptID == "" {
+			return fmt.Errorf("summary %d has an empty concept ID", i)
+		}
 		if len(sum.Embedding) > 0 && len(sum.Embedding) != EmbeddingDim {
 			return fmt.Errorf("summary %d (%s) has a %d-dim embedding, want %d", i, sum.ConceptID, len(sum.Embedding), EmbeddingDim)
 		}
@@ -75,7 +78,7 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO session_summaries (channel, stream_id, concept_id, summary, embedding, message_count, users)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			session.Channel, session.StreamID, sum.ConceptID, sum.Text, embedding, sum.MessageCount, pq.Array(sum.Users)); err != nil {
+			session.Channel, session.StreamID, string(sum.ConceptID), sum.Text, embedding, sum.MessageCount, pq.Array(sum.Users)); err != nil {
 			return fmt.Errorf("insert summary %s: %w", sum.ConceptID, err)
 		}
 	}
@@ -111,7 +114,7 @@ func (s *PostgresArchiveStore) Search(ctx context.Context, channel string, embed
 		results[i] = Summary{
 			StreamID:     r.StreamID,
 			Channel:      r.Channel,
-			ConceptID:    r.ConceptID,
+			ConceptID:    ConceptID(r.ConceptID),
 			Text:         r.Text,
 			MessageCount: r.MessageCount,
 			Users:        []string(r.Users),

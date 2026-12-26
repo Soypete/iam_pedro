@@ -124,7 +124,7 @@ type fakeSummarizer struct {
 	calls int
 }
 
-func (f *fakeSummarizer) Summarize(_ context.Context, _ string, _ []Message) (string, error) {
+func (f *fakeSummarizer) Summarize(_ context.Context, _ ConceptID, _ []Message) (string, error) {
 	f.calls++
 	if f.err != nil {
 		return "", f.err
@@ -156,8 +156,8 @@ func compactFixture() (*fakeLive, *fakeArchive, *fakeSummarizer, *fakeEmbedder, 
 func sampleMessages() []Message {
 	base := time.Now()
 	return []Message{
-		{ID: "1", Channel: "soypetetech", StreamID: "s1", User: "alice", Text: "go generics", Concepts: []string{"sw:Go"}, Time: base.Add(-2 * time.Minute)},
-		{ID: "2", Channel: "soypetetech", StreamID: "s1", User: "bob", Text: "go and rust", Concepts: []string{"sw:Go", "sw:Rust"}, Time: base.Add(-1 * time.Minute)},
+		{ID: "1", Channel: "soypetetech", StreamID: "s1", User: "alice", Text: "go generics", Concepts: []ConceptID{"sw:Go"}, Time: base.Add(-2 * time.Minute)},
+		{ID: "2", Channel: "soypetetech", StreamID: "s1", User: "bob", Text: "go and rust", Concepts: []ConceptID{"sw:Go", "sw:Rust"}, Time: base.Add(-1 * time.Minute)},
 		{ID: "3", Channel: "soypetetech", StreamID: "s1", User: "carol", Text: "hello everyone", Concepts: nil, Time: base},
 	}
 }
@@ -216,10 +216,10 @@ type lateSummarizer struct {
 	text string
 }
 
-func (f *lateSummarizer) Summarize(ctx context.Context, _ string, _ []Message) (string, error) {
+func (f *lateSummarizer) Summarize(ctx context.Context, _ ConceptID, _ []Message) (string, error) {
 	_ = f.live.Add(ctx, Message{
 		ID: "late", Channel: "soypetetech", StreamID: "s1", User: "dave",
-		Text: "late arrival", Concepts: []string{"sw:Go"}, Time: time.Now(),
+		Text: "late arrival", Concepts: []ConceptID{"sw:Go"}, Time: time.Now(),
 	})
 	return f.text, nil
 }
@@ -234,7 +234,7 @@ func TestCompactor_AddDuringSummarizeSurvives(t *testing.T) {
 
 	if err := live.Add(ctx, Message{
 		ID: "1", Channel: "soypetetech", StreamID: "s1", User: "alice",
-		Text: "go generics", Concepts: []string{"sw:Go"}, Time: time.Now(),
+		Text: "go generics", Concepts: []ConceptID{"sw:Go"}, Time: time.Now(),
 	}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
@@ -367,8 +367,8 @@ func TestCompactor_EmptyStream(t *testing.T) {
 
 func TestGroupByConcept(t *testing.T) {
 	msgs := []Message{
-		{User: "a", Concepts: []string{"sw:Go", "sw:Rust"}},
-		{User: "b", Concepts: []string{"sw:Go"}},
+		{User: "a", Concepts: []ConceptID{"sw:Go", "sw:Rust"}},
+		{User: "b", Concepts: []ConceptID{"sw:Go"}},
 		{User: "c", Concepts: nil},
 	}
 	groups := groupByConcept(msgs)
