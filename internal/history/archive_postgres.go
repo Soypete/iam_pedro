@@ -78,12 +78,6 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 			session.Channel, session.StreamID, sum.ConceptID, sum.Text, embedding, sum.MessageCount, pq.Array(sum.Users)); err != nil {
 			return fmt.Errorf("insert summary %s: %w", sum.ConceptID, err)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO session_concepts (channel, stream_id, concept_id, message_count)
-			VALUES ($1, $2, $3, $4)`,
-			session.Channel, session.StreamID, sum.ConceptID, sum.MessageCount); err != nil {
-			return fmt.Errorf("insert concept %s: %w", sum.ConceptID, err)
-		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -141,7 +135,7 @@ type summaryRow struct {
 }
 
 // DeleteUser removes archived summaries that name user in this channel, then
-// cleans up concepts and sessions that no longer reference any summary.
+// cleans up sessions that no longer reference any summary.
 func (s *PostgresArchiveStore) DeleteUser(ctx context.Context, channel, user string) error {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -153,14 +147,6 @@ func (s *PostgresArchiveStore) DeleteUser(ctx context.Context, channel, user str
 		DELETE FROM session_summaries
 		WHERE channel = $1 AND $2 = ANY(users)`, channel, user); err != nil {
 		return fmt.Errorf("delete user summaries: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM session_concepts sc
-		WHERE NOT EXISTS (
-			SELECT 1 FROM session_summaries s
-			WHERE s.channel = sc.channel AND s.stream_id = sc.stream_id AND s.concept_id = sc.concept_id)`); err != nil {
-		return fmt.Errorf("prune concepts: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
