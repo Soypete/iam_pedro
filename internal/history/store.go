@@ -1,0 +1,44 @@
+package history
+
+import "context"
+
+// LiveStore holds live (not yet compacted) chat messages for the current
+// window. Implementations must tag every stored key with a TTL so live data
+// cannot pile up.
+type LiveStore interface {
+	// Add stores a message with its embedding and concept IDs.
+	Add(ctx context.Context, msg Message) error
+	// Search returns the most similar live messages in this channel to the
+	// query embedding, up to limit. Only this channel's messages are searched.
+	Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Message, error)
+	// StreamMessages returns all live messages for a stream, oldest first.
+	StreamMessages(ctx context.Context, channel, streamID string) ([]Message, error)
+	// ClearStream removes all live messages for a stream.
+	ClearStream(ctx context.Context, channel, streamID string) error
+	// DeleteUser removes all live messages authored by user in this channel.
+	DeleteUser(ctx context.Context, channel, user string) error
+}
+
+// ArchiveStore holds compacted, durable per-concept summaries. It stores
+// summaries, never raw chat.
+type ArchiveStore interface {
+	// WriteSession persists a stream's summaries atomically in one
+	// transaction. It is idempotent: writing the same stream twice is safe.
+	WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error
+	// Search returns the most similar archived summaries in this channel to
+	// the query embedding, up to limit.
+	Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Summary, error)
+	// DeleteUser removes archived summaries that name user in this channel.
+	DeleteUser(ctx context.Context, channel, user string) error
+}
+
+// Embedder generates a vector for a single piece of text.
+type Embedder interface {
+	Embed(ctx context.Context, text string) ([]float32, error)
+}
+
+// Summarizer compacts a group of messages about one concept into a single
+// summary string.
+type Summarizer interface {
+	Summarize(ctx context.Context, conceptID string, messages []Message) (string, error)
+}
