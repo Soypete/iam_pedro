@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,15 +21,16 @@ import (
 // real VADD/VSIM round-trip is covered by the integration test gated on
 // PEDRO_TEST_REDIS_URL.
 type fakeRedis struct {
-	mu            sync.Mutex
-	hashes        map[string]map[string]string
-	sets          map[string]map[string]struct{}
-	vectors       map[string]map[string][]float64
-	expiries      map[string]time.Duration
-	hgetErrs      map[string]error
-	pipelineExecs int
-	delKeys       []string
-	closed        bool
+	mu              sync.Mutex
+	hashes          map[string]map[string]string
+	sets            map[string]map[string]struct{}
+	vectors         map[string]map[string][]float64
+	expiries        map[string]time.Duration
+	hgetErrs        map[string]error
+	pipelineExecs   int
+	pipelineExecErr error
+	delKeys         []string
+	closed          bool
 }
 
 func newFakeRedis() *fakeRedis {
@@ -253,6 +255,14 @@ func (f *fakeRedis) pipelineExecCount() int {
 	return f.pipelineExecs
 }
 
+// setPipelineExecErr makes the next (and subsequent) TxPipeline Exec return err,
+// modeling a failed MULTI/EXEC round trip.
+func (f *fakeRedis) setPipelineExecErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pipelineExecErr = err
+}
+
 // fakePipeline applies the commands the store queues to the underlying fake
 // immediately (there is no server to round-trip to) and counts Exec calls so a
 // test can assert a single round trip. It embeds a nil redis.Pipeliner to
@@ -281,7 +291,11 @@ func (p *fakePipeline) VAdd(ctx context.Context, key, element string, val redis.
 func (p *fakePipeline) Exec(ctx context.Context) ([]redis.Cmder, error) {
 	p.f.mu.Lock()
 	p.f.pipelineExecs++
+	err := p.f.pipelineExecErr
 	p.f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	return nil, nil
 }
 
@@ -312,6 +326,20 @@ func cosineSim(a, b []float64) float64 {
 		return 0
 	}
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}
+
+// testEmbeddingDim is the embedding dimension the test store expects; the test
+// vectors are small (2-dim) so vector-search ordering is easy to reason about.
+const testEmbeddingDim = 2
+
+// newRedisLiveStoreForTest constructs a store from the narrow client interface
+// so tests can substitute a fake without implementing redis.UniversalClient. It
+// expects testEmbeddingDim-dimensional embeddings.
+func newRedisLiveStoreForTest(client redisClient, ttl time.Duration) *RedisLiveStore {
+	if ttl <= 0 {
+		ttl = defaultLiveTTL
+	}
+	return &RedisLiveStore{client: client, ttl: ttl, dim: testEmbeddingDim}
 }
 
 func testMsg(id, user, stream string, embedding []float32, at time.Time) Message {
@@ -411,6 +439,23 @@ func TestRedisLiveStore_AddUsesPipeline(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].ID != "m1" {
 		t.Errorf("expected the message to be stored, got %+v", got)
+	}
+}
+
+// TestRedisLiveStore_AddPipelineExecFails ensures Add surfaces a failed
+// MULTI/EXEC round trip instead of reporting success.
+func TestRedisLiveStore_AddPipelineExecFails(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	f.setPipelineExecErr(errors.New("redis: connection reset"))
+	err := store.Add(ctx, testMsg("m1", "alice", "s1", []float32{1, 0}, time.Now()))
+	if err == nil {
+		t.Fatal("expected Add to fail when the pipeline Exec fails")
+	}
+	if !strings.Contains(err.Error(), "connection reset") {
+		t.Errorf("expected the Exec error to be surfaced, got %v", err)
 	}
 }
 

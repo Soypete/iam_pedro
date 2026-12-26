@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Soypete/twitch-llm-bot/internal/ontology"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -52,25 +51,18 @@ var _ redisClient = (*redis.Client)(nil)
 type RedisLiveStore struct {
 	client redisClient
 	ttl    time.Duration
+	dim    int
 }
 
-// NewRedisLiveStore returns a LiveStore backed by client, which may be a
-// standalone or cluster go-redis client (any redis.UniversalClient). A
-// non-positive ttl falls back to the 48h default.
+// NewRedisLiveStore returns a LiveStore backed by a standalone go-redis client.
+// A cluster client is not supported: Add issues a multi-key MULTI/EXEC pipeline
+// that is only atomic on a single instance. A non-positive ttl falls back to the
+// 48h default.
 func NewRedisLiveStore(client redis.UniversalClient, ttl time.Duration) *RedisLiveStore {
 	if ttl <= 0 {
 		ttl = defaultLiveTTL
 	}
-	return &RedisLiveStore{client: client, ttl: ttl}
-}
-
-// newRedisLiveStoreForTest constructs a store from the narrow client interface
-// so tests can substitute a fake without implementing redis.UniversalClient.
-func newRedisLiveStoreForTest(client redisClient, ttl time.Duration) *RedisLiveStore {
-	if ttl <= 0 {
-		ttl = defaultLiveTTL
-	}
-	return &RedisLiveStore{client: client, ttl: ttl}
+	return &RedisLiveStore{client: client, ttl: ttl, dim: EmbeddingDim}
 }
 
 // NewRedisLiveStoreFromURL connects to Redis at url (e.g.
@@ -103,23 +95,13 @@ func vecKey(channel string) string { return keyPrefix + ":vec:" + channel }
 
 // Add stores a message with its embedding and concept IDs, tagging every key
 // with the store's TTL. The HSET, EXPIREs, and set adds are issued in a single
-// transactional pipeline (one round trip) so a message is either fully indexed
-// or not at all.
+// MULTI/EXEC pipeline (one round trip). On a standalone Redis that pipeline is
+// atomic: either every index update applies or none do. (A cluster is not
+// supported for this multi-key transaction; see NewRedisLiveStore.)
 func (s *RedisLiveStore) Add(ctx context.Context, msg Message) error {
 	msg.User = NormalizeUser(msg.User)
-	if msg.ID == "" {
-		return fmt.Errorf("message ID is required")
-	}
-	if msg.Channel == "" {
-		return fmt.Errorf("message channel is required")
-	}
-	if msg.StreamID == "" {
-		return fmt.Errorf("message stream ID is required")
-	}
-	for _, c := range msg.Concepts {
-		if _, err := ontology.ParseConceptID(string(c)); err != nil {
-			return fmt.Errorf("message %s has an invalid concept ID %q: %w", msg.ID, c, err)
-		}
+	if err := validateMessage(msg, s.dim); err != nil {
+		return err
 	}
 
 	concepts, err := marshalStrings(msg.Concepts)

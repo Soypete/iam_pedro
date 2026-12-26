@@ -5,6 +5,7 @@
 package history
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -44,6 +45,34 @@ type Message struct {
 	Concepts  []ConceptID // ontology concept IDs (e.g. sw:Go); empty means none
 	Embedding []float32   // embedding of Text
 	Time      time.Time   // when the message was sent
+}
+
+// validateMessage checks that msg is well-formed for storage: it has an ID,
+// channel, and stream ID; a non-empty embedding of exactly dim dimensions (an
+// empty embedding is allowed and stored unsearchable, matching the archive);
+// and concept IDs that are all non-empty and valid.
+func validateMessage(msg Message, dim int) error {
+	if msg.ID == "" {
+		return fmt.Errorf("message ID is required")
+	}
+	if msg.Channel == "" {
+		return fmt.Errorf("message channel is required")
+	}
+	if msg.StreamID == "" {
+		return fmt.Errorf("message stream ID is required")
+	}
+	if len(msg.Embedding) > 0 && len(msg.Embedding) != dim {
+		return fmt.Errorf("message %s has a %d-dim embedding, want %d", msg.ID, len(msg.Embedding), dim)
+	}
+	for _, c := range msg.Concepts {
+		if c == "" {
+			return fmt.Errorf("message %s has an empty concept ID", msg.ID)
+		}
+		if _, err := ontology.ParseConceptID(string(c)); err != nil {
+			return fmt.Errorf("message %s has an invalid concept ID %q: %w", msg.ID, c, err)
+		}
+	}
+	return nil
 }
 
 // StreamSession is the metadata for a compacted stream.

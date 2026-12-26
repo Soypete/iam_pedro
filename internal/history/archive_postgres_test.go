@@ -92,8 +92,11 @@ func TestPostgresArchiveStore_Real(t *testing.T) {
 	store := NewPostgresArchiveStore(pg.DB())
 	ctx := context.Background()
 
-	streamID := "test-stream-" + time.Now().Format("20060102150405.000000000")
-	channel := "soypetetech"
+	// Unique stream and channel per run so the vector search (top-k over the
+	// whole channel) only ever sees this run's summaries.
+	run := time.Now().Format("20060102150405.000000000")
+	streamID := "test-stream-" + run
+	channel := "test-chan-" + run
 	started := time.Now().Add(-time.Hour)
 	ended := time.Now()
 
