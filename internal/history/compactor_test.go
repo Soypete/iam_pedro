@@ -181,7 +181,7 @@ func TestCompactor_Success(t *testing.T) {
 	if len(archive.written) != 3 {
 		t.Fatalf("expected 3 summaries (Go, Rust, Uncategorized), got %d", len(archive.written))
 	}
-	// Sorted by concept ID: Uncategorized("") first.
+	// Sorted by concept ID: "pedro:Uncategorized" sorts before "sw:*".
 	if archive.written[0].ConceptID != Uncategorized {
 		t.Errorf("expected first summary to be Uncategorized, got %q", archive.written[0].ConceptID)
 	}

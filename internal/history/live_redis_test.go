@@ -336,10 +336,7 @@ const testEmbeddingDim = 2
 // so tests can substitute a fake without implementing redis.UniversalClient. It
 // expects testEmbeddingDim-dimensional embeddings.
 func newRedisLiveStoreForTest(client redisClient, ttl time.Duration) *RedisLiveStore {
-	if ttl <= 0 {
-		ttl = defaultLiveTTL
-	}
-	return &RedisLiveStore{client: client, ttl: ttl, dim: testEmbeddingDim}
+	return newStore(client, ttl, testEmbeddingDim)
 }
 
 func testMsg(id, user, stream string, embedding []float32, at time.Time) Message {
@@ -378,8 +375,8 @@ func TestRedisLiveStore_AddStoresMessage(t *testing.T) {
 	if len(got[0].Concepts) != 1 || got[0].Concepts[0] != "sw:Go" {
 		t.Errorf("expected concepts [sw:Go], got %v", got[0].Concepts)
 	}
-	if len(got[0].Embedding) != 2 {
-		t.Errorf("expected embedding of length 2, got %d", len(got[0].Embedding))
+	if len(got[0].Embedding) != 2 || got[0].Embedding[0] != 1 || got[0].Embedding[1] != 0 {
+		t.Errorf("expected embedding [1 0], got %v", got[0].Embedding)
 	}
 
 	// Every key the message touched must carry the configured TTL.

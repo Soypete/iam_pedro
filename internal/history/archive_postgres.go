@@ -31,8 +31,11 @@ var _ ArchiveStore = (*PostgresArchiveStore)(nil)
 // session compacted, and any later WriteSession for the same stream is a
 // no-op, so a re-run can never replace or shrink the archive.
 func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error {
-	// Validate concept IDs and embedding dimensions before opening a
-	// transaction so a bad batch fails fast without touching the database.
+	// Validate the session key and the summaries before opening a transaction
+	// so a bad batch fails fast without touching the database.
+	if session.Channel == "" || session.StreamID == "" {
+		return fmt.Errorf("session requires a non-empty channel and stream ID")
+	}
 	for i, sum := range summaries {
 		if _, err := ontology.ParseConceptID(string(sum.ConceptID)); err != nil {
 			return fmt.Errorf("summary %d has an invalid concept ID %q: %w", i, sum.ConceptID, err)

@@ -59,10 +59,17 @@ type RedisLiveStore struct {
 // that is only atomic on a single instance. A non-positive ttl falls back to the
 // 48h default.
 func NewRedisLiveStore(client redis.UniversalClient, ttl time.Duration) *RedisLiveStore {
+	return newStore(client, ttl, EmbeddingDim)
+}
+
+// newStore is the single constructor path: it applies the TTL default and sets
+// the expected embedding dimension. NewRedisLiveStore and the test constructor
+// both go through it.
+func newStore(client redisClient, ttl time.Duration, dim int) *RedisLiveStore {
 	if ttl <= 0 {
 		ttl = defaultLiveTTL
 	}
-	return &RedisLiveStore{client: client, ttl: ttl, dim: EmbeddingDim}
+	return &RedisLiveStore{client: client, ttl: ttl, dim: dim}
 }
 
 // NewRedisLiveStoreFromURL connects to Redis at url (e.g.
@@ -291,9 +298,11 @@ func (s *RedisLiveStore) loadMessage(ctx context.Context, channel, id string) (M
 		StreamID: fields["stream_id"],
 	}
 	if ts, ok := fields["time"]; ok {
-		if n, err := strconv.ParseInt(ts, 10, 64); err == nil {
-			msg.Time = time.Unix(0, n)
+		n, err := strconv.ParseInt(ts, 10, 64)
+		if err != nil {
+			return Message{}, fmt.Errorf("parse time for %s: %w", id, err)
 		}
+		msg.Time = time.Unix(0, n)
 	}
 	if c, ok := fields["concepts"]; ok {
 		if err := json.Unmarshal([]byte(c), &msg.Concepts); err != nil {

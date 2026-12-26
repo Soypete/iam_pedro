@@ -98,7 +98,7 @@ func (c *Compactor) Compact(ctx context.Context, channel, streamID string) error
 	// clear fails, the archive is already durable: carry the archived IDs in a
 	// ClearAfterCommitError so a retry (Compactor.FinishClear) clears only them.
 	if err := c.live.RemoveMessages(ctx, channel, streamID, ids); err != nil {
-		return &ClearAfterCommitError{IDs: ids, Err: fmt.Errorf("remove live messages: %w", err)}
+		return &ClearAfterCommitError{IDs: ids, Err: fmt.Errorf("clear live stream %s: %w", streamID, err)}
 	}
 	return nil
 }
@@ -109,7 +109,7 @@ func (c *Compactor) Compact(ctx context.Context, channel, streamID string) error
 // archive holds, so it never removes a late message that was never archived.
 func (c *Compactor) FinishClear(ctx context.Context, channel, streamID string, ids []string) error {
 	if err := c.live.RemoveMessages(ctx, channel, streamID, ids); err != nil {
-		return &ClearAfterCommitError{IDs: ids, Err: fmt.Errorf("finish clear: %w", err)}
+		return &ClearAfterCommitError{IDs: ids, Err: fmt.Errorf("clear live stream %s: %w", streamID, err)}
 	}
 	return nil
 }

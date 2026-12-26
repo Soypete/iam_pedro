@@ -42,19 +42,13 @@ func (e *ClearAfterCommitError) Is(target error) bool {
 
 // LiveStore holds live (not yet compacted) chat messages for the current
 // window. Implementations must tag every stored key with a TTL so live data
-// cannot pile up.
+// cannot pile up. It is composed of the narrow read (LiveSource), search
+// (LiveSearcher), write (Add), and delete (DeleteUser) capabilities.
 type LiveStore interface {
+	LiveSource
+	LiveSearcher
 	// Add stores a message with its embedding and concept IDs.
 	Add(ctx context.Context, msg Message) error
-	// Search returns the most similar live messages in this channel to the
-	// query embedding, up to limit. Only this channel's messages are searched.
-	Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Message, error)
-	// StreamMessages returns all live messages for a stream, oldest first.
-	StreamMessages(ctx context.Context, channel, streamID string) ([]Message, error)
-	// RemoveMessages removes exactly the live messages with the given IDs from
-	// this stream. It never removes a message that was not in the snapshot the
-	// caller passed, so a message added after the snapshot is read survives.
-	RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error
 	// DeleteUser removes all live messages authored by user in this channel,
 	// matching the username case-insensitively (via NormalizeUser). It returns
 	// the number of messages removed.
@@ -76,19 +70,11 @@ type LiveSearcher interface {
 }
 
 // ArchiveStore holds compacted, durable per-concept summaries. It stores
-// summaries, never raw chat.
+// summaries, never raw chat. It is composed of the narrow write (ArchiveSink),
+// search (ArchiveSearcher), and delete (DeleteUser) capabilities.
 type ArchiveStore interface {
-	// WriteSession persists a stream's summaries atomically in one
-	// transaction. A stream is compacted at most once: the first successful
-	// write marks the session compacted, and any later WriteSession for the
-	// same stream is a no-op. This guarantees a re-run (late messages, TTL
-	// expiry, or a retry after a failed live clear) can never replace or
-	// shrink the archive. Messages that arrive after the first compaction are
-	// left for an explicit recompaction.
-	WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error
-	// Search returns the most similar archived summaries in this channel to
-	// the query embedding, up to limit.
-	Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Summary, error)
+	ArchiveSink
+	ArchiveSearcher
 	// DeleteUser removes every archived summary in this channel that names
 	// user, matching the username case-insensitively. A summary is deleted
 	// whole (not a user-scoped copy), so other users in that summary lose it
@@ -101,6 +87,13 @@ type ArchiveStore interface {
 // Depending on this small interface keeps the Compactor decoupled from the
 // search-side (Search) and deletion-side (DeleteUser) of the archive.
 type ArchiveSink interface {
+	// WriteSession persists a stream's summaries atomically in one
+	// transaction. A stream is compacted at most once: the first successful
+	// write marks the session compacted, and any later WriteSession for the
+	// same stream is a no-op. This guarantees a re-run (late messages, TTL
+	// expiry, or a retry after a failed live clear) can never replace or
+	// shrink the archive. Messages that arrive after the first compaction are
+	// left for an explicit recompaction.
 	WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error
 }
 
