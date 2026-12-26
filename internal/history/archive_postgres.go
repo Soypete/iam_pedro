@@ -28,8 +28,9 @@ var _ ArchiveStore = (*PostgresArchiveStore)(nil)
 
 // WriteSession persists a stream's summaries atomically in one transaction.
 // A stream is compacted at most once: the first successful write marks the
-// session compacted, and any later WriteSession for the same stream is a
-// no-op, so a re-run can never replace or shrink the archive.
+// session compacted, and any later WriteSession for the same stream returns
+// ErrAlreadyCompacted (matchable with errors.Is) and leaves the archive
+// unchanged, so a re-run can never replace or shrink the archive.
 func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error {
 	// Validate the session key and the summaries before opening a transaction
 	// so a bad batch fails fast without touching the database.

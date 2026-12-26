@@ -91,10 +91,11 @@ type ArchiveSink interface {
 	// WriteSession persists a stream's summaries atomically in one
 	// transaction. A stream is compacted at most once: the first successful
 	// write marks the session compacted, and any later WriteSession for the
-	// same stream is a no-op. This guarantees a re-run (late messages, TTL
-	// expiry, or a retry after a failed live clear) can never replace or
-	// shrink the archive. Messages that arrive after the first compaction are
-	// left for an explicit recompaction.
+	// same stream returns ErrAlreadyCompacted (matchable with errors.Is) and
+	// leaves the archive unchanged. This guarantees a re-run (late messages,
+	// TTL expiry, or a retry after a failed live clear) can never replace or
+	// shrink the archive. The Compactor relies on ErrAlreadyCompacted to know
+	// it must not clear any live messages.
 	WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error
 }
 
