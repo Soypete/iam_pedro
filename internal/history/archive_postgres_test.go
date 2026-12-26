@@ -304,10 +304,9 @@ func TestPostgresArchiveStore_Real(t *testing.T) {
 		}
 	})
 
-	t.Run("DeleteUser prune is scoped to the channel", func(t *testing.T) {
-		// Seed an empty session (no summaries) in another channel. Deleting a
-		// user in the primary channel must not prune it (the old global prune
-		// would have).
+	t.Run("DeleteUser never touches other channels", func(t *testing.T) {
+		// DeleteUser only deletes summaries in the target channel; a session in
+		// another channel is left alone.
 		emptyChannel := "prune-scope-channel"
 		emptyStream := streamID + "-empty"
 		if _, err := pg.DB().ExecContext(ctx,
@@ -326,6 +325,39 @@ func TestPostgresArchiveStore_Real(t *testing.T) {
 		}
 		if n != 1 {
 			t.Errorf("expected the other channel's empty session to survive, got %d", n)
+		}
+	})
+
+	t.Run("DeleteUser keeps the compacted_at tombstone", func(t *testing.T) {
+		// A compacted stream whose summaries are all deleted must keep its
+		// stream_sessions tombstone, so it cannot be compacted again and bring
+		// the deleted content back.
+		ts := streamID + "-tombstone"
+		tsess := StreamSession{StreamID: ts, Channel: channel, StartedAt: started, EndedAt: ended, MessageCount: 1}
+		tsum := []Summary{{StreamID: ts, Channel: channel, ConceptID: "sw:Go", Text: "x", Embedding: testVec(0), MessageCount: 1, Users: []string{"tombuser"}}}
+		if err := store.WriteSession(ctx, tsess, tsum); err != nil {
+			t.Fatalf("WriteSession: %v", err)
+		}
+		if _, err := store.DeleteUser(ctx, channel, "tombuser"); err != nil {
+			t.Fatalf("DeleteUser: %v", err)
+		}
+		// The summary is gone...
+		if got := countForStream(t, store, ctx, channel, ts); got != 0 {
+			t.Fatalf("expected the summary to be deleted, got %d", got)
+		}
+		// ...but the tombstone remains.
+		var n int
+		if err := pg.DB().GetContext(ctx, &n,
+			`SELECT count(*) FROM stream_sessions WHERE channel=$1 AND stream_id=$2`,
+			channel, ts); err != nil {
+			t.Fatalf("count sessions: %v", err)
+		}
+		if n != 1 {
+			t.Fatalf("expected the compacted_at tombstone to survive DeleteUser, got %d", n)
+		}
+		// And a re-compaction is refused, so the deleted content cannot return.
+		if err := store.WriteSession(ctx, tsess, tsum); !errors.Is(err, ErrAlreadyCompacted) {
+			t.Errorf("expected ErrAlreadyCompacted on re-compaction, got %v", err)
 		}
 	})
 }

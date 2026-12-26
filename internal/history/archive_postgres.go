@@ -141,16 +141,12 @@ type summaryRow struct {
 
 // DeleteUser removes every archived summary in this channel that names user,
 // matching the username case-insensitively. A summary is deleted whole (not a
-// user-scoped copy). Streams in this channel left with no summaries are pruned.
-// It returns the number of summary rows removed.
+// user-scoped copy). It does not prune stream_sessions rows: those are the
+// compacted_at tombstones, and removing one would let the stream be compacted
+// again and bring the deleted content back. It returns the number of summary
+// rows removed.
 func (s *PostgresArchiveStore) DeleteUser(ctx context.Context, channel, user string) (int, error) {
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 		DELETE FROM session_summaries
 		WHERE channel = $1 AND EXISTS (
 			SELECT 1 FROM unnest(users) AS u WHERE lower(u) = lower($2))`, channel, user)
@@ -160,18 +156,6 @@ func (s *PostgresArchiveStore) DeleteUser(ctx context.Context, channel, user str
 	removed, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("rows affected: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM stream_sessions ss
-		WHERE ss.channel = $1 AND NOT EXISTS (
-			SELECT 1 FROM session_summaries s
-			WHERE s.channel = ss.channel AND s.stream_id = ss.stream_id)`, channel); err != nil {
-		return 0, fmt.Errorf("prune sessions: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit: %w", err)
 	}
 	return int(removed), nil
 }
