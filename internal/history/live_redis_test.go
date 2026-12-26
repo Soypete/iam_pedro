@@ -284,7 +284,7 @@ func testMsg(id, user, stream string, embedding []float32, at time.Time) Message
 
 func TestRedisLiveStore_AddStoresMessage(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, time.Hour)
+	store := newRedisLiveStoreForTest(f, time.Hour)
 	ctx := context.Background()
 
 	msg := testMsg("m1", "alice", "s1", []float32{1, 0}, time.Now())
@@ -324,7 +324,7 @@ func TestRedisLiveStore_AddStoresMessage(t *testing.T) {
 
 func TestRedisLiveStore_AddValidation(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, time.Hour)
+	store := newRedisLiveStoreForTest(f, time.Hour)
 	ctx := context.Background()
 
 	if err := store.Add(ctx, Message{Channel: "c"}); err == nil {
@@ -337,7 +337,7 @@ func TestRedisLiveStore_AddValidation(t *testing.T) {
 
 func TestRedisLiveStore_StreamMessagesOrdered(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, time.Hour)
+	store := newRedisLiveStoreForTest(f, time.Hour)
 	ctx := context.Background()
 
 	base := time.Now()
@@ -369,7 +369,7 @@ func TestRedisLiveStore_StreamMessagesOrdered(t *testing.T) {
 
 func TestRedisLiveStore_RemoveMessages(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, time.Hour)
+	store := newRedisLiveStoreForTest(f, time.Hour)
 	ctx := context.Background()
 
 	if err := store.Add(ctx, testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
@@ -409,7 +409,7 @@ func TestRedisLiveStore_RemoveMessages(t *testing.T) {
 // a message added after the ID list was captured is not removed.
 func TestRedisLiveStore_RemoveMessagesKeepsLateAdd(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, time.Hour)
+	store := newRedisLiveStoreForTest(f, time.Hour)
 	ctx := context.Background()
 
 	if err := store.Add(ctx, testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
@@ -437,7 +437,7 @@ func TestRedisLiveStore_RemoveMessagesKeepsLateAdd(t *testing.T) {
 
 func TestRedisLiveStore_DeleteUser(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, time.Hour)
+	store := newRedisLiveStoreForTest(f, time.Hour)
 	ctx := context.Background()
 
 	if err := store.Add(ctx, testMsg("a1", "alice", "s1", nil, time.Now())); err != nil {
@@ -465,7 +465,7 @@ func TestRedisLiveStore_DeleteUser(t *testing.T) {
 
 func TestRedisLiveStore_Search(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, time.Hour)
+	store := newRedisLiveStoreForTest(f, time.Hour)
 	ctx := context.Background()
 
 	if err := store.Add(ctx, testMsg("A", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
@@ -492,7 +492,7 @@ func TestRedisLiveStore_Search(t *testing.T) {
 
 func TestRedisLiveStore_SearchEmptyEmbedding(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, time.Hour)
+	store := newRedisLiveStoreForTest(f, time.Hour)
 	got, err := store.Search(context.Background(), "soypetetech", nil, 5)
 	if err != nil {
 		t.Fatal(err)
@@ -506,7 +506,7 @@ func TestRedisLiveStore_SearchEmptyEmbedding(t *testing.T) {
 // from loading a hash is propagated, not silently skipped.
 func TestRedisLiveStore_PropagatesTransientError(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, time.Hour)
+	store := newRedisLiveStoreForTest(f, time.Hour)
 	ctx := context.Background()
 
 	if err := store.Add(ctx, testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
@@ -529,7 +529,7 @@ func TestRedisLiveStore_PropagatesTransientError(t *testing.T) {
 // skipped, not treated as an error.
 func TestRedisLiveStore_SkipsMissingMessage(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, time.Hour)
+	store := newRedisLiveStoreForTest(f, time.Hour)
 	ctx := context.Background()
 
 	if err := store.Add(ctx, testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
@@ -549,7 +549,7 @@ func TestRedisLiveStore_SkipsMissingMessage(t *testing.T) {
 
 func TestRedisLiveStore_DefaultTTL(t *testing.T) {
 	f := newFakeRedis()
-	store := NewRedisLiveStore(f, 0) // falls back to default
+	store := newRedisLiveStoreForTest(f, 0) // falls back to default
 	if err := store.Add(context.Background(), testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
 		t.Fatal(err)
 	}

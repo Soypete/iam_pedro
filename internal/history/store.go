@@ -30,6 +30,20 @@ type LiveStore interface {
 	DeleteUser(ctx context.Context, channel, user string) error
 }
 
+// LiveSource is the read/clear subset of LiveStore that the Compactor uses.
+// Depending on this small interface keeps the Compactor decoupled from the
+// write-side (Add) and search-side (Search) of the live store.
+type LiveSource interface {
+	StreamMessages(ctx context.Context, channel, streamID string) ([]Message, error)
+	RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error
+}
+
+// LiveSearcher is the read-only search a history.search tool needs from the
+// live store, kept separate from the write-side interfaces.
+type LiveSearcher interface {
+	Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Message, error)
+}
+
 // ArchiveStore holds compacted, durable per-concept summaries. It stores
 // summaries, never raw chat.
 type ArchiveStore interface {
@@ -52,6 +66,19 @@ type ArchiveStore interface {
 	DeleteUser(ctx context.Context, channel, user string) (int, error)
 }
 
+// ArchiveSink is the write subset of ArchiveStore that the Compactor uses.
+// Depending on this small interface keeps the Compactor decoupled from the
+// search-side (Search) and deletion-side (DeleteUser) of the archive.
+type ArchiveSink interface {
+	WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error
+}
+
+// ArchiveSearcher is the read-only search a history.search tool needs from the
+// archive, kept separate from the write-side interfaces.
+type ArchiveSearcher interface {
+	Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Summary, error)
+}
+
 // Embedder generates a vector for a single piece of text.
 type Embedder interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
@@ -61,13 +88,4 @@ type Embedder interface {
 // summary string.
 type Summarizer interface {
 	Summarize(ctx context.Context, conceptID ConceptID, messages []Message) (string, error)
-}
-
-// Compactor moves a stream's live messages into the archive at stream end.
-type Compactor interface {
-	// Compact groups the stream's live messages by concept, summarizes each
-	// group, writes the archive in one transaction, and clears the live
-	// messages only after the commit succeeds. It is idempotent: running it
-	// twice for the same stream is safe.
-	Compact(ctx context.Context, channel, streamID string) error
 }

@@ -52,9 +52,19 @@ type RedisLiveStore struct {
 	ttl    time.Duration
 }
 
-// NewRedisLiveStore returns a LiveStore backed by client. A non-positive ttl
-// falls back to the 48h default.
-func NewRedisLiveStore(client redisClient, ttl time.Duration) *RedisLiveStore {
+// NewRedisLiveStore returns a LiveStore backed by client, which may be a
+// standalone or cluster go-redis client (any redis.UniversalClient). A
+// non-positive ttl falls back to the 48h default.
+func NewRedisLiveStore(client redis.UniversalClient, ttl time.Duration) *RedisLiveStore {
+	if ttl <= 0 {
+		ttl = defaultLiveTTL
+	}
+	return &RedisLiveStore{client: client, ttl: ttl}
+}
+
+// newRedisLiveStoreForTest constructs a store from the narrow client interface
+// so tests can substitute a fake without implementing redis.UniversalClient.
+func newRedisLiveStoreForTest(client redisClient, ttl time.Duration) *RedisLiveStore {
 	if ttl <= 0 {
 		ttl = defaultLiveTTL
 	}

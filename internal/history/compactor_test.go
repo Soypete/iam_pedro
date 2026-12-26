@@ -146,7 +146,7 @@ func (f *fakeEmbedder) Embed(_ context.Context, _ string) ([]float32, error) {
 	return f.vec, nil
 }
 
-func compactFixture() (*fakeLive, *fakeArchive, *fakeSummarizer, *fakeEmbedder, Compactor) {
+func compactFixture() (*fakeLive, *fakeArchive, *fakeSummarizer, *fakeEmbedder, *Compactor) {
 	live := newFakeLive()
 	archive := &fakeArchive{}
 	sum := &fakeSummarizer{text: "a summary"}

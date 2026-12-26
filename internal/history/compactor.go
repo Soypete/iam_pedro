@@ -7,27 +7,27 @@ import (
 	"time"
 )
 
-// defaultCompactor implements Compactor. It depends only on the small
-// consumer-side interfaces so tests can substitute fakes.
-type defaultCompactor struct {
-	live      LiveStore
-	archive   ArchiveStore
+// Compactor moves a stream's live messages into the archive at stream end. It
+// depends only on the small consumer-side interfaces (LiveSource, ArchiveSink)
+// so it is decoupled from the write/search sides of the stores and easy to test.
+type Compactor struct {
+	live      LiveSource
+	archive   ArchiveSink
 	summarize Summarizer
 	embed     Embedder
 }
 
 // NewCompactor returns a Compactor that moves live messages into the archive.
-func NewCompactor(live LiveStore, archive ArchiveStore, summarize Summarizer, embed Embedder) Compactor {
-	return &defaultCompactor{live: live, archive: archive, summarize: summarize, embed: embed}
+func NewCompactor(live LiveSource, archive ArchiveSink, summarize Summarizer, embed Embedder) *Compactor {
+	return &Compactor{live: live, archive: archive, summarize: summarize, embed: embed}
 }
-
-var _ Compactor = (*defaultCompactor)(nil)
 
 // Compact groups the stream's live messages by concept, summarizes each group,
 // writes the archive in one transaction, and clears the live messages only
-// after the commit succeeds. A message contributes to every concept it
-// matches; a message that matches none is grouped under Uncategorized.
-func (c *defaultCompactor) Compact(ctx context.Context, channel, streamID string) error {
+// after the commit succeeds. It is idempotent: running it twice for the same
+// stream is safe. A message contributes to every concept it matches; a message
+// that matches none is grouped under Uncategorized.
+func (c *Compactor) Compact(ctx context.Context, channel, streamID string) error {
 	messages, err := c.live.StreamMessages(ctx, channel, streamID)
 	if err != nil {
 		return fmt.Errorf("load stream messages: %w", err)
