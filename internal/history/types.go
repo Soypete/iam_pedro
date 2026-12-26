@@ -51,7 +51,7 @@ type Message struct {
 // channel, and stream ID; a non-empty embedding of exactly dim dimensions (an
 // empty embedding is allowed and stored unsearchable, matching the archive);
 // and concept IDs that are all non-empty and valid.
-func validateMessage(msg Message, dim int) error {
+func validateMessage(msg *Message, dim int) error {
 	if msg.ID == "" {
 		return fmt.Errorf("message ID is required")
 	}
@@ -64,13 +64,14 @@ func validateMessage(msg Message, dim int) error {
 	if len(msg.Embedding) > 0 && len(msg.Embedding) != dim {
 		return fmt.Errorf("message %s has a %d-dim embedding, want %d", msg.ID, len(msg.Embedding), dim)
 	}
-	for _, c := range msg.Concepts {
-		if c == "" {
-			return fmt.Errorf("message %s has an empty concept ID", msg.ID)
-		}
-		if _, err := ontology.ParseConceptID(string(c)); err != nil {
+	// Parse each concept ID and store its canonical form back, so "<sw:Go>"
+	// and "  sw:Go  " are stored as sw:Go. An empty or malformed ID is rejected.
+	for i, c := range msg.Concepts {
+		parsed, err := ontology.ParseConceptID(string(c))
+		if err != nil {
 			return fmt.Errorf("message %s has an invalid concept ID %q: %w", msg.ID, c, err)
 		}
+		msg.Concepts[i] = parsed
 	}
 	return nil
 }

@@ -392,6 +392,27 @@ func TestRedisLiveStore_AddStoresMessage(t *testing.T) {
 	}
 }
 
+// TestRedisLiveStore_AddStoresCanonicalConceptID verifies a non-canonical
+// concept ID is stored in its canonical form (angle brackets trimmed).
+func TestRedisLiveStore_AddStoresCanonicalConceptID(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	msg := testMsg("m1", "alice", "s1", []float32{1, 0}, time.Now())
+	msg.Concepts = []ConceptID{"<sw:Go>"}
+	if err := store.Add(ctx, msg); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	got, err := store.StreamMessages(ctx, "soypetetech", "s1")
+	if err != nil {
+		t.Fatalf("StreamMessages: %v", err)
+	}
+	if len(got) != 1 || len(got[0].Concepts) != 1 || got[0].Concepts[0] != "sw:Go" {
+		t.Errorf("expected concepts [sw:Go], got %v", got[0].Concepts)
+	}
+}
+
 func TestRedisLiveStore_AddValidation(t *testing.T) {
 	f := newFakeRedis()
 	store := newRedisLiveStoreForTest(f, time.Hour)

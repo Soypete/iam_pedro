@@ -42,9 +42,12 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 			return fmt.Errorf("summary %d key (%s/%s) does not match session (%s/%s): %w",
 				i, sum.Channel, sum.StreamID, session.Channel, session.StreamID, ErrSessionKeyMismatch)
 		}
-		if _, err := ontology.ParseConceptID(string(sum.ConceptID)); err != nil {
+		parsed, err := ontology.ParseConceptID(string(sum.ConceptID))
+		if err != nil {
 			return fmt.Errorf("summary %d has an invalid concept ID %q: %w", i, sum.ConceptID, err)
 		}
+		// Store the canonical form so "<sw:Go>" is filed as sw:Go.
+		summaries[i].ConceptID = parsed
 		if len(sum.Embedding) > 0 && len(sum.Embedding) != EmbeddingDim {
 			return fmt.Errorf("summary %d (%s) has a %d-dim embedding, want %d", i, sum.ConceptID, len(sum.Embedding), EmbeddingDim)
 		}

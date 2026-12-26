@@ -107,7 +107,7 @@ func vecKey(channel string) string { return keyPrefix + ":vec:" + channel }
 // supported for this multi-key transaction; see NewRedisLiveStore.)
 func (s *RedisLiveStore) Add(ctx context.Context, msg Message) error {
 	msg.User = NormalizeUser(msg.User)
-	if err := validateMessage(msg, s.dim); err != nil {
+	if err := validateMessage(&msg, s.dim); err != nil {
 		return err
 	}
 
