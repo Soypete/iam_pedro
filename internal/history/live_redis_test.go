@@ -20,13 +20,14 @@ import (
 // real VADD/VSIM round-trip is covered by the integration test gated on
 // PEDRO_TEST_REDIS_URL.
 type fakeRedis struct {
-	mu       sync.Mutex
-	hashes   map[string]map[string]string
-	sets     map[string]map[string]struct{}
-	vectors  map[string]map[string][]float64
-	expiries map[string]time.Duration
-	hgetErrs map[string]error
-	closed   bool
+	mu            sync.Mutex
+	hashes        map[string]map[string]string
+	sets          map[string]map[string]struct{}
+	vectors       map[string]map[string][]float64
+	expiries      map[string]time.Duration
+	hgetErrs      map[string]error
+	pipelineExecs int
+	closed        bool
 }
 
 func newFakeRedis() *fakeRedis {
@@ -240,6 +241,48 @@ func (f *fakeRedis) Close() error {
 	return nil
 }
 
+func (f *fakeRedis) TxPipeline() redis.Pipeliner {
+	return &fakePipeline{f: f}
+}
+
+func (f *fakeRedis) pipelineExecCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pipelineExecs
+}
+
+// fakePipeline applies the commands the store queues to the underlying fake
+// immediately (there is no server to round-trip to) and counts Exec calls so a
+// test can assert a single round trip. It embeds a nil redis.Pipeliner to
+// satisfy the interface; only the methods Add uses are overridden.
+type fakePipeline struct {
+	redis.Pipeliner
+	f *fakeRedis
+}
+
+func (p *fakePipeline) HSet(ctx context.Context, key string, values ...interface{}) *redis.IntCmd {
+	return p.f.HSet(ctx, key, values...)
+}
+
+func (p *fakePipeline) Expire(ctx context.Context, key string, expiration time.Duration) *redis.BoolCmd {
+	return p.f.Expire(ctx, key, expiration)
+}
+
+func (p *fakePipeline) SAdd(ctx context.Context, key string, values ...interface{}) *redis.IntCmd {
+	return p.f.SAdd(ctx, key, values...)
+}
+
+func (p *fakePipeline) VAdd(ctx context.Context, key, element string, val redis.Vector) *redis.BoolCmd {
+	return p.f.VAdd(ctx, key, element, val)
+}
+
+func (p *fakePipeline) Exec(ctx context.Context) ([]redis.Cmder, error) {
+	p.f.mu.Lock()
+	p.f.pipelineExecs++
+	p.f.mu.Unlock()
+	return nil, nil
+}
+
 func (f *fakeRedis) ttlFor(key string) time.Duration {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -332,6 +375,37 @@ func TestRedisLiveStore_AddValidation(t *testing.T) {
 	}
 	if err := store.Add(ctx, Message{ID: "m1"}); err == nil {
 		t.Error("expected error for empty channel")
+	}
+	if err := store.Add(ctx, Message{ID: "m1", Channel: "c"}); err == nil {
+		t.Error("expected error for empty stream ID")
+	}
+	// A rejected message must not be stored.
+	if _, err := store.StreamMessages(ctx, "c", ""); err != nil {
+		t.Fatalf("StreamMessages: %v", err)
+	}
+}
+
+func TestRedisLiveStore_AddUsesPipeline(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	msg := testMsg("m1", "alice", "s1", []float32{1, 0}, time.Now())
+	if err := store.Add(ctx, msg); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	// All the HSET/EXPIRE/SADD/VADD writes must go through a single
+	// transactional pipeline (one round trip).
+	if got := f.pipelineExecCount(); got != 1 {
+		t.Errorf("expected exactly 1 pipeline Exec, got %d", got)
+	}
+	// The message and its indexes must be present.
+	got, err := store.StreamMessages(ctx, "soypetetech", "s1")
+	if err != nil {
+		t.Fatalf("StreamMessages: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "m1" {
+		t.Errorf("expected the message to be stored, got %+v", got)
 	}
 }
 

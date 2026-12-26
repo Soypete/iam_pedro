@@ -37,6 +37,7 @@ type redisClient interface {
 	VAdd(ctx context.Context, key, element string, val redis.Vector) *redis.BoolCmd
 	VRem(ctx context.Context, key, element string) *redis.BoolCmd
 	VSimWithArgs(ctx context.Context, key string, val redis.Vector, args *redis.VSimArgs) *redis.StringSliceCmd
+	TxPipeline() redis.Pipeliner
 	Close() error
 }
 
@@ -100,13 +101,18 @@ func streamSetKey(channel, streamID string) string {
 func vecKey(channel string) string { return keyPrefix + ":vec:" + channel }
 
 // Add stores a message with its embedding and concept IDs, tagging every key
-// with the store's TTL.
+// with the store's TTL. The HSET, EXPIREs, and set adds are issued in a single
+// transactional pipeline (one round trip) so a message is either fully indexed
+// or not at all.
 func (s *RedisLiveStore) Add(ctx context.Context, msg Message) error {
 	if msg.ID == "" {
 		return fmt.Errorf("message ID is required")
 	}
 	if msg.Channel == "" {
 		return fmt.Errorf("message channel is required")
+	}
+	if msg.StreamID == "" {
+		return fmt.Errorf("message stream ID is required")
 	}
 
 	concepts, err := marshalStrings(msg.Concepts)
@@ -119,45 +125,27 @@ func (s *RedisLiveStore) Add(ctx context.Context, msg Message) error {
 	}
 
 	key := msgKey(msg.Channel, msg.ID)
-	if err := s.client.HSet(ctx, key,
+	pipe := s.client.TxPipeline()
+	pipe.HSet(ctx, key,
 		"user", msg.User,
 		"text", msg.Text,
 		"concepts", concepts,
 		"stream_id", msg.StreamID,
 		"time", strconv.FormatInt(msg.Time.UnixNano(), 10),
 		"embedding", embedding,
-	).Err(); err != nil {
-		return fmt.Errorf("store message: %w", err)
-	}
-	if err := s.client.Expire(ctx, key, s.ttl).Err(); err != nil {
-		return fmt.Errorf("set message ttl: %w", err)
-	}
-
-	if err := s.client.SAdd(ctx, channelSetKey(msg.Channel), msg.ID).Err(); err != nil {
-		return fmt.Errorf("track channel id: %w", err)
-	}
-	if err := s.client.Expire(ctx, channelSetKey(msg.Channel), s.ttl).Err(); err != nil {
-		return fmt.Errorf("set channel ttl: %w", err)
-	}
-
-	if msg.StreamID != "" {
-		if err := s.client.SAdd(ctx, streamSetKey(msg.Channel, msg.StreamID), msg.ID).Err(); err != nil {
-			return fmt.Errorf("track stream id: %w", err)
-		}
-		if err := s.client.Expire(ctx, streamSetKey(msg.Channel, msg.StreamID), s.ttl).Err(); err != nil {
-			return fmt.Errorf("set stream ttl: %w", err)
-		}
-	}
-
+	)
+	pipe.Expire(ctx, key, s.ttl)
+	pipe.SAdd(ctx, channelSetKey(msg.Channel), msg.ID)
+	pipe.Expire(ctx, channelSetKey(msg.Channel), s.ttl)
+	pipe.SAdd(ctx, streamSetKey(msg.Channel, msg.StreamID), msg.ID)
+	pipe.Expire(ctx, streamSetKey(msg.Channel, msg.StreamID), s.ttl)
 	if len(msg.Embedding) > 0 {
-		if err := s.client.VAdd(ctx, vecKey(msg.Channel), msg.ID, toVector(msg.Embedding)).Err(); err != nil {
-			return fmt.Errorf("index embedding: %w", err)
-		}
-		if err := s.client.Expire(ctx, vecKey(msg.Channel), s.ttl).Err(); err != nil {
-			return fmt.Errorf("set vector ttl: %w", err)
-		}
+		pipe.VAdd(ctx, vecKey(msg.Channel), msg.ID, toVector(msg.Embedding))
+		pipe.Expire(ctx, vecKey(msg.Channel), s.ttl)
 	}
-
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("add message: %w", err)
+	}
 	return nil
 }
 
