@@ -343,6 +343,53 @@ func TestCompactor_ClearFailureRetryFinishesClear(t *testing.T) {
 	}
 }
 
+// TestCompactor_RetryAfterClearAfterCommit proves that re-running Compact after
+// a ClearAfterCommitError is the wrong retry: the archive is already compacted,
+// so WriteSession returns ErrAlreadyCompacted and Compact must not clear the
+// live data. FinishClear is the only correct retry.
+func TestCompactor_RetryAfterClearAfterCommit(t *testing.T) {
+	base := newFakeLive()
+	live := &flakyLive{fakeLive: base, failFirst: true}
+	archive := &compactedArchive{}
+	sum := &fakeSummarizer{text: "a summary"}
+	emb := &fakeEmbedder{vec: []float32{1, 0, 0}}
+	c := NewCompactor(live, archive, sum, emb)
+	ctx := context.Background()
+
+	for _, m := range sampleMessages() {
+		_ = live.Add(ctx, m)
+	}
+
+	// First run: archive commits, live clear fails.
+	err := c.Compact(ctx, "soypetetech", "s1")
+	var cae *ClearAfterCommitError
+	if !errors.As(err, &cae) {
+		t.Fatalf("expected *ClearAfterCommitError, got %v", err)
+	}
+	if !archive.compacted {
+		t.Fatalf("expected the archive to be compacted")
+	}
+
+	// Re-running Compact is the wrong retry: the archive is already compacted,
+	// so WriteSession returns ErrAlreadyCompacted and Compact must not clear the
+	// live data.
+	err = c.Compact(ctx, "soypetetech", "s1")
+	if !errors.Is(err, ErrAlreadyCompacted) {
+		t.Fatalf("expected ErrAlreadyCompacted when re-running Compact, got %v", err)
+	}
+	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 3 {
+		t.Fatalf("re-running Compact must not clear live data, got %d", len(got))
+	}
+
+	// FinishClear is the correct retry: it clears exactly the archived IDs.
+	if err := c.FinishClear(ctx, "soypetetech", "s1", cae.IDs); err != nil {
+		t.Fatalf("FinishClear: %v", err)
+	}
+	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
+		t.Errorf("expected live cleared after FinishClear, got %d", len(got))
+	}
+}
+
 // TestCompactor_RerunDoesNotClearLateMessages is the regression test for the
 // round-2 data-loss bug: a re-run on an already-compacted stream must not
 // delete live messages it never archived.
@@ -366,10 +413,12 @@ func TestCompactor_RerunDoesNotClearLateMessages(t *testing.T) {
 	// A late message arrives after compaction.
 	_ = live.Add(ctx, Message{ID: "late", Channel: "soypetetech", StreamID: "s1", User: "dave", Text: "late", Concepts: []ConceptID{"sw:Go"}, Time: time.Now()})
 
-	// Re-running Compact must NOT clear the late message: the archive reports
-	// ErrAlreadyCompacted, so Compact leaves live data untouched.
-	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
-		t.Fatalf("second Compact: %v", err)
+	// Re-running Compact must NOT clear the late message: the archive returns
+	// ErrAlreadyCompacted, which Compact surfaces (not nil) and which leaves
+	// live data untouched.
+	err := c.Compact(ctx, "soypetetech", "s1")
+	if !errors.Is(err, ErrAlreadyCompacted) {
+		t.Fatalf("expected ErrAlreadyCompacted on re-run, got %v", err)
 	}
 	got, _ := live.StreamMessages(ctx, "soypetetech", "s1")
 	if len(got) != 1 || got[0].ID != "late" {
@@ -381,7 +430,11 @@ func TestCompactor_RerunDoesNotClearLateMessages(t *testing.T) {
 }
 
 func TestCompactor_DoubleRun(t *testing.T) {
-	live, archive, _, _, c := compactFixture()
+	live := newFakeLive()
+	archive := &compactedArchive{}
+	sum := &fakeSummarizer{text: "a summary"}
+	emb := &fakeEmbedder{vec: []float32{1, 0, 0}}
+	c := NewCompactor(live, archive, sum, emb)
 	ctx := context.Background()
 	for _, m := range sampleMessages() {
 		_ = live.Add(ctx, m)
@@ -390,12 +443,23 @@ func TestCompactor_DoubleRun(t *testing.T) {
 	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
 		t.Fatalf("first Compact: %v", err)
 	}
-	first := len(archive.written)
-	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
-		t.Fatalf("second Compact: %v", err)
+	first := len(archive.summaries)
+
+	// A re-run on the already-compacted stream, with live messages present: the
+	// archive write returns ErrAlreadyCompacted, which Compact surfaces (not nil)
+	// and which must not write again or clear the live data.
+	for _, m := range sampleMessages() {
+		_ = live.Add(ctx, m)
 	}
-	if len(archive.written) != first {
-		t.Errorf("second run should not write again: got %d summaries, want %d", len(archive.written), first)
+	err := c.Compact(ctx, "soypetetech", "s1")
+	if !errors.Is(err, ErrAlreadyCompacted) {
+		t.Fatalf("expected ErrAlreadyCompacted on second run, got %v", err)
+	}
+	if len(archive.summaries) != first {
+		t.Errorf("second run should not write again: got %d summaries, want %d", len(archive.summaries), first)
+	}
+	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 3 {
+		t.Errorf("second run must not clear live data, got %d messages", len(got))
 	}
 }
 

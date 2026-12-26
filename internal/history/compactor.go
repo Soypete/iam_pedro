@@ -29,11 +29,12 @@ func NewCompactor(live LiveSource, archive ArchiveSink, summarize Summarizer, em
 // a message that matches none is grouped under Uncategorized.
 //
 // Re-running Compact for an already-compacted stream is safe but does not clear
-// live data: the archive write reports ErrAlreadyCompacted, so the live
-// messages (late arrivals) are left in place for an explicit recompaction. If
+// live data: the archive write returns ErrAlreadyCompacted, which Compact wraps
+// and returns (matchable with errors.Is), so the re-run is visible. The live
+// messages (late arrivals) are left in place and expire with the live TTL. If
 // the archive commit succeeds but the live clear fails, Compact returns a
-// *ClearAfterCommitError carrying the archived IDs; retry the clear with
-// FinishClear, which clears exactly those IDs.
+// *ClearAfterCommitError carrying the archived IDs; FinishClear is the only
+// correct retry, clearing exactly those IDs.
 func (c *Compactor) Compact(ctx context.Context, channel, streamID string) error {
 	messages, err := c.live.StreamMessages(ctx, channel, streamID)
 	if err != nil {
@@ -85,10 +86,10 @@ func (c *Compactor) Compact(ctx context.Context, channel, streamID string) error
 	if err := c.archive.WriteSession(ctx, session, summaries); err != nil {
 		if errors.Is(err, ErrAlreadyCompacted) {
 			// The archive already holds this stream. The live messages we just
-			// re-read were not archived by this call (they are late messages),
-			// so we must not clear them. They stay live for an explicit
-			// recompaction.
-			return nil
+			// re-read were not archived by this call (they are late messages), so
+			// we must not clear them. Return the error (wrapped with the stream
+			// key) so the re-run is visible instead of silently nil.
+			return fmt.Errorf("compact stream %s/%s: %w", channel, streamID, err)
 		}
 		return fmt.Errorf("write session: %w", err)
 	}
@@ -104,9 +105,10 @@ func (c *Compactor) Compact(ctx context.Context, channel, streamID string) error
 }
 
 // FinishClear clears the live messages with the given IDs from this stream. It
-// is the retry path for a Compact that committed the archive but failed to clear
-// the live data (a *ClearAfterCommitError): it clears exactly the IDs the
-// archive holds, so it never removes a late message that was never archived.
+// is the only correct retry after a Compact that committed the archive but
+// failed to clear the live data (a *ClearAfterCommitError): it clears exactly
+// the IDs the archive holds, so it never removes a late message that was never
+// archived. Do not re-run Compact to retry the clear.
 func (c *Compactor) FinishClear(ctx context.Context, channel, streamID string, ids []string) error {
 	if err := c.live.RemoveMessages(ctx, channel, streamID, ids); err != nil {
 		return &ClearAfterCommitError{IDs: ids, Err: fmt.Errorf("clear live stream %s: %w", streamID, err)}

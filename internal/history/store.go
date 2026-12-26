@@ -15,7 +15,8 @@ var ErrClearAfterCommit = errors.New("archive committed but live clear failed")
 // ErrAlreadyCompacted is returned by WriteSession when the stream has already
 // been compacted. The archive is left untouched; the caller must not clear any
 // live messages, because the messages it just re-read were not archived by this
-// call (they are late messages left for an explicit recompaction).
+// call (they are late messages that expire with the live TTL). Compact wraps and
+// returns it so a re-run is visible, not silently nil.
 var ErrAlreadyCompacted = errors.New("stream already compacted")
 
 // ClearAfterCommitError is returned when the archive commit succeeded but the
