@@ -1,0 +1,519 @@
+package history
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os"
+	"sort"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+// fakeRedis is an in-memory stand-in for the redisClient interface. It backs
+// the non-vector commands with real storage and implements vector search with
+// a Go-side cosine, so the LiveStore logic is testable without Redis 8. The
+// real VADD/VSIM round-trip is covered by the integration test gated on
+// PEDRO_TEST_REDIS_URL.
+type fakeRedis struct {
+	mu       sync.Mutex
+	hashes   map[string]map[string]string
+	sets     map[string]map[string]struct{}
+	vectors  map[string]map[string][]float64
+	expiries map[string]time.Duration
+	closed   bool
+}
+
+func newFakeRedis() *fakeRedis {
+	return &fakeRedis{
+		hashes:   make(map[string]map[string]string),
+		sets:     make(map[string]map[string]struct{}),
+		vectors:  make(map[string]map[string][]float64),
+		expiries: make(map[string]time.Duration),
+	}
+}
+
+func (f *fakeRedis) HSet(ctx context.Context, key string, values ...interface{}) *redis.IntCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h, ok := f.hashes[key]
+	if !ok {
+		h = make(map[string]string)
+		f.hashes[key] = h
+	}
+	for i := 0; i+1 < len(values); i += 2 {
+		h[fmt.Sprint(values[i])] = fmt.Sprint(values[i+1])
+	}
+	cmd := redis.NewIntCmd(ctx, "hset")
+	cmd.SetVal(int64(len(values) / 2))
+	return cmd
+}
+
+func (f *fakeRedis) HGetAll(ctx context.Context, key string) *redis.MapStringStringCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cmd := redis.NewMapStringStringCmd(ctx, "hgetall")
+	cmd.SetVal(f.hashes[key])
+	return cmd
+}
+
+func (f *fakeRedis) Del(ctx context.Context, keys ...string) *redis.IntCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var n int64
+	for _, k := range keys {
+		if _, ok := f.hashes[k]; ok {
+			delete(f.hashes, k)
+			n++
+		}
+		if _, ok := f.sets[k]; ok {
+			delete(f.sets, k)
+			n++
+		}
+		if _, ok := f.vectors[k]; ok {
+			delete(f.vectors, k)
+			n++
+		}
+	}
+	cmd := redis.NewIntCmd(ctx, "del")
+	cmd.SetVal(n)
+	return cmd
+}
+
+func (f *fakeRedis) Expire(ctx context.Context, key string, expiration time.Duration) *redis.BoolCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cmd := redis.NewBoolCmd(ctx, "expire")
+	_, h := f.hashes[key]
+	_, s := f.sets[key]
+	_, v := f.vectors[key]
+	if h || s || v {
+		f.expiries[key] = expiration
+		cmd.SetVal(true)
+	} else {
+		cmd.SetVal(false)
+	}
+	return cmd
+}
+
+func (f *fakeRedis) SAdd(ctx context.Context, key string, values ...interface{}) *redis.IntCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.sets[key]
+	if !ok {
+		s = make(map[string]struct{})
+		f.sets[key] = s
+	}
+	var n int64
+	for _, v := range values {
+		k := fmt.Sprint(v)
+		if _, exists := s[k]; !exists {
+			s[k] = struct{}{}
+			n++
+		}
+	}
+	cmd := redis.NewIntCmd(ctx, "sadd")
+	cmd.SetVal(n)
+	return cmd
+}
+
+func (f *fakeRedis) SMembers(ctx context.Context, key string) *redis.StringSliceCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for k := range f.sets[key] {
+		out = append(out, k)
+	}
+	cmd := redis.NewStringSliceCmd(ctx, "smembers")
+	cmd.SetVal(out)
+	return cmd
+}
+
+func (f *fakeRedis) SRem(ctx context.Context, key string, members ...interface{}) *redis.IntCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var n int64
+	if s, ok := f.sets[key]; ok {
+		for _, m := range members {
+			k := fmt.Sprint(m)
+			if _, exists := s[k]; exists {
+				delete(s, k)
+				n++
+			}
+		}
+	}
+	cmd := redis.NewIntCmd(ctx, "srem")
+	cmd.SetVal(n)
+	return cmd
+}
+
+func (f *fakeRedis) VAdd(ctx context.Context, key, element string, val redis.Vector) *redis.BoolCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	vs, ok := f.vectors[key]
+	if !ok {
+		vs = make(map[string][]float64)
+		f.vectors[key] = vs
+	}
+	vs[element] = vectorToFloat64(val)
+	cmd := redis.NewBoolCmd(ctx, "vadd")
+	cmd.SetVal(true)
+	return cmd
+}
+
+func (f *fakeRedis) VRem(ctx context.Context, key, element string) *redis.BoolCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cmd := redis.NewBoolCmd(ctx, "vrem")
+	if vs, ok := f.vectors[key]; ok {
+		if _, exists := vs[element]; exists {
+			delete(vs, element)
+			cmd.SetVal(true)
+			return cmd
+		}
+	}
+	cmd.SetVal(false)
+	return cmd
+}
+
+func (f *fakeRedis) VSimWithArgs(ctx context.Context, key string, val redis.Vector, args *redis.VSimArgs) *redis.StringSliceCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	query := vectorToFloat64(val)
+	type scoredEntry struct {
+		id    string
+		score float64
+	}
+	var scored []scoredEntry
+	if vs, ok := f.vectors[key]; ok {
+		for id, v := range vs {
+			scored = append(scored, scoredEntry{id: id, score: cosineSim(query, v)})
+		}
+	}
+	sort.Slice(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		return scored[i].id < scored[j].id
+	})
+	count := int(args.Count)
+	if count <= 0 || count > len(scored) {
+		count = len(scored)
+	}
+	out := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		out = append(out, scored[i].id)
+	}
+	cmd := redis.NewStringSliceCmd(ctx, "vsim")
+	cmd.SetVal(out)
+	return cmd
+}
+
+func (f *fakeRedis) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	return nil
+}
+
+func (f *fakeRedis) ttlFor(key string) time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.expiries[key]
+}
+
+func vectorToFloat64(val redis.Vector) []float64 {
+	if vv, ok := val.(*redis.VectorValues); ok {
+		return vv.Val
+	}
+	return nil
+}
+
+func cosineSim(a, b []float64) float64 {
+	if len(a) != len(b) {
+		return 0
+	}
+	var dot, na, nb float64
+	for i := range a {
+		dot += a[i] * b[i]
+		na += a[i] * a[i]
+		nb += b[i] * b[i]
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}
+
+func testMsg(id, user, stream string, embedding []float32, at time.Time) Message {
+	return Message{
+		ID:        id,
+		Channel:   "soypetetech",
+		StreamID:  stream,
+		User:      user,
+		Text:      "hello " + id,
+		Concepts:  []string{"sw:Go"},
+		Embedding: embedding,
+		Time:      at,
+	}
+}
+
+func TestRedisLiveStore_AddStoresMessage(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, time.Hour)
+	ctx := context.Background()
+
+	msg := testMsg("m1", "alice", "s1", []float32{1, 0}, time.Now())
+	if err := store.Add(ctx, msg); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+
+	got, err := store.StreamMessages(ctx, "soypetetech", "s1")
+	if err != nil {
+		t.Fatalf("StreamMessages: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(got))
+	}
+	if got[0].ID != "m1" || got[0].User != "alice" || got[0].Text != "hello m1" {
+		t.Errorf("unexpected message: %+v", got[0])
+	}
+	if len(got[0].Concepts) != 1 || got[0].Concepts[0] != "sw:Go" {
+		t.Errorf("expected concepts [sw:Go], got %v", got[0].Concepts)
+	}
+	if len(got[0].Embedding) != 2 {
+		t.Errorf("expected embedding of length 2, got %d", len(got[0].Embedding))
+	}
+
+	// Every key the message touched must carry the configured TTL.
+	for _, key := range []string{
+		msgKey("soypetetech", "m1"),
+		channelSetKey("soypetetech"),
+		streamSetKey("soypetetech", "s1"),
+		vecKey("soypetetech"),
+	} {
+		if f.ttlFor(key) != time.Hour {
+			t.Errorf("expected 1h TTL on %s, got %v", key, f.ttlFor(key))
+		}
+	}
+}
+
+func TestRedisLiveStore_AddValidation(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, Message{Channel: "c"}); err == nil {
+		t.Error("expected error for empty ID")
+	}
+	if err := store.Add(ctx, Message{ID: "m1"}); err == nil {
+		t.Error("expected error for empty channel")
+	}
+}
+
+func TestRedisLiveStore_StreamMessagesOrdered(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, time.Hour)
+	ctx := context.Background()
+
+	base := time.Now()
+	// Insert out of order.
+	if err := store.Add(ctx, testMsg("c", "u", "s1", nil, base.Add(2*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("a", "u", "s1", nil, base)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("b", "u", "s1", nil, base.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := store.StreamMessages(ctx, "soypetetech", "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a", "b", "c"}
+	if len(got) != len(want) {
+		t.Fatalf("expected %d messages, got %d", len(want), len(got))
+	}
+	for i, w := range want {
+		if got[i].ID != w {
+			t.Errorf("expected message %d to be %q, got %q", i, w, got[i].ID)
+		}
+	}
+}
+
+func TestRedisLiveStore_ClearStream(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("m2", "u", "s2", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.ClearStream(ctx, "soypetetech", "s1"); err != nil {
+		t.Fatalf("ClearStream: %v", err)
+	}
+
+	if got, _ := store.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
+		t.Errorf("expected stream s1 to be empty, got %d", len(got))
+	}
+	if got, _ := store.StreamMessages(ctx, "soypetetech", "s2"); len(got) != 1 {
+		t.Errorf("expected stream s2 to keep 1 message, got %d", len(got))
+	}
+	// The cleared message must no longer be searchable.
+	got, err := store.Search(ctx, "soypetetech", []float32{1, 0}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range got {
+		if m.ID == "m1" {
+			t.Error("cleared message m1 should not be searchable")
+		}
+	}
+}
+
+func TestRedisLiveStore_DeleteUser(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("a1", "alice", "s1", nil, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("a2", "alice", "s1", nil, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("b1", "bob", "s1", nil, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.DeleteUser(ctx, "soypetetech", "alice"); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+
+	got, err := store.StreamMessages(ctx, "soypetetech", "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "b1" {
+		t.Errorf("expected only bob's message to remain, got %+v", got)
+	}
+}
+
+func TestRedisLiveStore_Search(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("A", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("B", "u", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("C", "u", "s1", []float32{1, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := store.Search(ctx, "soypetetech", []float32{1, 0}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(got))
+	}
+	if got[0].ID != "A" || got[1].ID != "C" {
+		t.Errorf("expected order A, C; got %s, %s", got[0].ID, got[1].ID)
+	}
+}
+
+func TestRedisLiveStore_SearchEmptyEmbedding(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, time.Hour)
+	got, err := store.Search(context.Background(), "soypetetech", nil, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Errorf("expected no results for empty embedding, got %d", len(got))
+	}
+}
+
+func TestRedisLiveStore_DefaultTTL(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, 0) // falls back to default
+	if err := store.Add(context.Background(), testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.ttlFor(msgKey("soypetetech", "m1")); got != defaultLiveTTL {
+		t.Errorf("expected default TTL %v, got %v", defaultLiveTTL, got)
+	}
+}
+
+// TestRedisLiveStore_RealRedis exercises the real VADD/VSIM round-trip against
+// a live Redis 8. It is skipped unless PEDRO_TEST_REDIS_URL is set.
+func TestRedisLiveStore_RealRedis(t *testing.T) {
+	url := os.Getenv("PEDRO_TEST_REDIS_URL")
+	if url == "" {
+		t.Skip("PEDRO_TEST_REDIS_URL not set; skipping real Redis vector search test")
+	}
+
+	ctx := context.Background()
+	store, err := NewRedisLiveStoreFromURL(ctx, url, time.Hour)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	channel := "pedro-test"
+	streamID := "pedro-test-stream"
+
+	// Clean any leftovers from a previous run.
+	if err := store.ClearStream(ctx, channel, streamID); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+
+	if err := store.Add(ctx, Message{
+		ID: "r1", Channel: channel, StreamID: streamID, User: "alice",
+		Text: "golang", Concepts: []string{"sw:Go"}, Embedding: []float32{1, 0}, Time: time.Now(),
+	}); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if err := store.Add(ctx, Message{
+		ID: "r2", Channel: channel, StreamID: streamID, User: "bob",
+		Text: "python", Concepts: []string{"sw:Py"}, Embedding: []float32{0, 1}, Time: time.Now(),
+	}); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	got, err := store.Search(ctx, channel, []float32{1, 0}, 1)
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "r1" {
+		t.Errorf("expected top result r1, got %+v", got)
+	}
+
+	if err := store.DeleteUser(ctx, channel, "alice"); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+	remaining, err := store.StreamMessages(ctx, channel, streamID)
+	if err != nil {
+		t.Fatalf("stream messages: %v", err)
+	}
+	if len(remaining) != 1 || remaining[0].ID != "r2" {
+		t.Errorf("expected only r2 to remain, got %+v", remaining)
+	}
+
+	if err := store.ClearStream(ctx, channel, streamID); err != nil {
+		t.Fatalf("final clear: %v", err)
+	}
+}
