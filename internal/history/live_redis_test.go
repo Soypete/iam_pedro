@@ -346,7 +346,7 @@ func TestRedisLiveStore_StreamMessagesOrdered(t *testing.T) {
 	}
 }
 
-func TestRedisLiveStore_ClearStream(t *testing.T) {
+func TestRedisLiveStore_RemoveMessages(t *testing.T) {
 	f := newFakeRedis()
 	store := NewRedisLiveStore(f, time.Hour)
 	ctx := context.Background()
@@ -354,29 +354,63 @@ func TestRedisLiveStore_ClearStream(t *testing.T) {
 	if err := store.Add(ctx, testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Add(ctx, testMsg("m2", "u", "s2", []float32{0, 1}, time.Now())); err != nil {
+	if err := store.Add(ctx, testMsg("m2", "u", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("m3", "u", "s2", []float32{1, 1}, time.Now())); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := store.ClearStream(ctx, "soypetetech", "s1"); err != nil {
-		t.Fatalf("ClearStream: %v", err)
+	// Remove only m1; m2 (same stream) and m3 (other stream) must survive.
+	if err := store.RemoveMessages(ctx, "soypetetech", "s1", []string{"m1"}); err != nil {
+		t.Fatalf("RemoveMessages: %v", err)
 	}
 
-	if got, _ := store.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
-		t.Errorf("expected stream s1 to be empty, got %d", len(got))
+	if got, _ := store.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 1 || got[0].ID != "m2" {
+		t.Errorf("expected only m2 in s1, got %+v", got)
 	}
-	if got, _ := store.StreamMessages(ctx, "soypetetech", "s2"); len(got) != 1 {
-		t.Errorf("expected stream s2 to keep 1 message, got %d", len(got))
+	if got, _ := store.StreamMessages(ctx, "soypetetech", "s2"); len(got) != 1 || got[0].ID != "m3" {
+		t.Errorf("expected m3 in s2, got %+v", got)
 	}
-	// The cleared message must no longer be searchable.
+	// The removed message must no longer be searchable.
 	got, err := store.Search(ctx, "soypetetech", []float32{1, 0}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range got {
 		if m.ID == "m1" {
-			t.Error("cleared message m1 should not be searchable")
+			t.Error("removed message m1 should not be searchable")
 		}
+	}
+}
+
+// TestRedisLiveStore_RemoveMessagesKeepsLateAdd proves the snapshot semantics:
+// a message added after the ID list was captured is not removed.
+func TestRedisLiveStore_RemoveMessagesKeepsLateAdd(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	// Snapshot the IDs, then add a late message (as the Compactor would see a
+	// new chat message arrive mid-summarize).
+	snapshot := []string{"m1"}
+	if err := store.Add(ctx, testMsg("late", "u", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.RemoveMessages(ctx, "soypetetech", "s1", snapshot); err != nil {
+		t.Fatalf("RemoveMessages: %v", err)
+	}
+
+	got, err := store.StreamMessages(ctx, "soypetetech", "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "late" {
+		t.Errorf("expected only the late message to survive, got %+v", got)
 	}
 }
 
@@ -477,7 +511,7 @@ func TestRedisLiveStore_RealRedis(t *testing.T) {
 	streamID := "pedro-test-stream"
 
 	// Clean any leftovers from a previous run.
-	if err := store.ClearStream(ctx, channel, streamID); err != nil {
+	if err := removeAllLive(t, store, ctx, channel, streamID); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
 
@@ -513,7 +547,22 @@ func TestRedisLiveStore_RealRedis(t *testing.T) {
 		t.Errorf("expected only r2 to remain, got %+v", remaining)
 	}
 
-	if err := store.ClearStream(ctx, channel, streamID); err != nil {
+	if err := removeAllLive(t, store, ctx, channel, streamID); err != nil {
 		t.Fatalf("final clear: %v", err)
 	}
+}
+
+// removeAllLive removes every live message currently in the stream, using the
+// snapshot-then-remove flow the store exposes.
+func removeAllLive(t *testing.T, store LiveStore, ctx context.Context, channel, streamID string) error {
+	t.Helper()
+	msgs, err := store.StreamMessages(ctx, channel, streamID)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, len(msgs))
+	for i, m := range msgs {
+		ids[i] = m.ID
+	}
+	return store.RemoveMessages(ctx, channel, streamID, ids)
 }

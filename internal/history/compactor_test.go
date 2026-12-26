@@ -8,14 +8,15 @@ import (
 )
 
 type fakeLive struct {
-	messages  map[string][]Message
-	cleared   []string
-	streamErr error
-	clearErr  error
+	messages    map[string][]Message
+	removeCalls int
+	removedIDs  map[string][]string
+	streamErr   error
+	removeErr   error
 }
 
 func newFakeLive() *fakeLive {
-	return &fakeLive{messages: make(map[string][]Message)}
+	return &fakeLive{messages: make(map[string][]Message), removedIDs: make(map[string][]string)}
 }
 
 func liveKey(channel, streamID string) string { return channel + "|" + streamID }
@@ -33,15 +34,32 @@ func (f *fakeLive) StreamMessages(_ context.Context, channel, streamID string) (
 	}
 	return f.messages[liveKey(channel, streamID)], nil
 }
-func (f *fakeLive) ClearStream(_ context.Context, channel, streamID string) error {
-	if f.clearErr != nil {
-		return f.clearErr
+func (f *fakeLive) RemoveMessages(_ context.Context, channel, streamID string, ids []string) error {
+	if f.removeErr != nil {
+		return f.removeErr
 	}
-	f.cleared = append(f.cleared, liveKey(channel, streamID))
-	delete(f.messages, liveKey(channel, streamID))
+	f.removeCalls++
+	key := liveKey(channel, streamID)
+	f.removedIDs[key] = append(f.removedIDs[key], ids...)
+	keep := make([]Message, 0, len(f.messages[key]))
+	for _, m := range f.messages[key] {
+		if !sliceContains(ids, m.ID) {
+			keep = append(keep, m)
+		}
+	}
+	f.messages[key] = keep
 	return nil
 }
 func (f *fakeLive) DeleteUser(_ context.Context, _ string, _ string) error { return nil }
+
+func sliceContains(ss []string, s string) bool {
+	for _, x := range ss {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
 
 type fakeArchive struct {
 	written  []Summary
@@ -129,8 +147,8 @@ func TestCompactor_Success(t *testing.T) {
 	if len(archive.sessions) != 1 || archive.sessions[0].MessageCount != 3 {
 		t.Errorf("expected one session with 3 messages, got %+v", archive.sessions)
 	}
-	if len(live.cleared) != 1 {
-		t.Errorf("expected live stream cleared once, got %d", len(live.cleared))
+	if live.removeCalls != 1 {
+		t.Errorf("expected live stream removed once, got %d", live.removeCalls)
 	}
 	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
 		t.Errorf("expected live messages cleared, got %d", len(got))
@@ -153,6 +171,51 @@ func TestCompactor_Success(t *testing.T) {
 	}
 }
 
+// lateSummarizer adds a new live message as a side effect of summarizing,
+// modeling a chat message that arrives while the Compactor is working.
+type lateSummarizer struct {
+	live *fakeLive
+	text string
+}
+
+func (f *lateSummarizer) Summarize(ctx context.Context, _ string, _ []Message) (string, error) {
+	_ = f.live.Add(ctx, Message{
+		ID: "late", Channel: "soypetetech", StreamID: "s1", User: "dave",
+		Text: "late arrival", Concepts: []string{"sw:Go"}, Time: time.Now(),
+	})
+	return f.text, nil
+}
+
+func TestCompactor_AddDuringSummarizeSurvives(t *testing.T) {
+	live := newFakeLive()
+	archive := &fakeArchive{}
+	sum := &lateSummarizer{live: live, text: "a summary"}
+	emb := &fakeEmbedder{vec: []float32{1, 0, 0}}
+	c := NewCompactor(live, archive, sum, emb)
+	ctx := context.Background()
+
+	if err := live.Add(ctx, Message{
+		ID: "1", Channel: "soypetetech", StreamID: "s1", User: "alice",
+		Text: "go generics", Concepts: []string{"sw:Go"}, Time: time.Now(),
+	}); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	// The snapshot message is compacted away; the message added mid-summarize
+	// was not in the snapshot and must survive.
+	got, err := live.StreamMessages(ctx, "soypetetech", "s1")
+	if err != nil {
+		t.Fatalf("StreamMessages: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "late" {
+		t.Errorf("expected only the late message to survive, got %+v", got)
+	}
+}
+
 func TestCompactor_SummarizerFailure(t *testing.T) {
 	live, archive, sum, _, c := compactFixture()
 	sum.err = errors.New("summarizer down")
@@ -167,8 +230,8 @@ func TestCompactor_SummarizerFailure(t *testing.T) {
 	if len(archive.written) != 0 {
 		t.Errorf("expected nothing written on summarizer failure, got %d", len(archive.written))
 	}
-	if len(live.cleared) != 0 {
-		t.Errorf("expected Redis untouched on summarizer failure, got %d clears", len(live.cleared))
+	if live.removeCalls != 0 {
+		t.Errorf("expected live untouched on summarizer failure, got %d removes", live.removeCalls)
 	}
 	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 3 {
 		t.Errorf("expected live messages intact, got %d", len(got))
@@ -186,8 +249,8 @@ func TestCompactor_CommitFailure(t *testing.T) {
 	if err := c.Compact(ctx, "soypetetech", "s1"); err == nil {
 		t.Fatal("expected error on commit failure")
 	}
-	if len(live.cleared) != 0 {
-		t.Errorf("expected Redis untouched on commit failure, got %d clears", len(live.cleared))
+	if live.removeCalls != 0 {
+		t.Errorf("expected live untouched on commit failure, got %d removes", live.removeCalls)
 	}
 	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 3 {
 		t.Errorf("expected live messages intact, got %d", len(got))
@@ -223,8 +286,8 @@ func TestCompactor_EmptyStream(t *testing.T) {
 	if len(archive.written) != 0 {
 		t.Errorf("expected no summaries for empty stream, got %d", len(archive.written))
 	}
-	if len(live.cleared) != 1 {
-		t.Errorf("expected a clear call for empty stream, got %d", len(live.cleared))
+	if live.removeCalls != 0 {
+		t.Errorf("expected no remove call for empty stream, got %d", live.removeCalls)
 	}
 }
 

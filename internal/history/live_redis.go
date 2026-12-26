@@ -195,18 +195,15 @@ func (s *RedisLiveStore) StreamMessages(ctx context.Context, channel, streamID s
 	return msgs, nil
 }
 
-// ClearStream removes all live messages for a stream.
-func (s *RedisLiveStore) ClearStream(ctx context.Context, channel, streamID string) error {
-	if streamID == "" {
+// RemoveMessages removes exactly the live messages with the given IDs from
+// this stream. It does not re-read the stream, so a message added after the
+// caller's snapshot is taken is left untouched.
+func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error {
+	if len(ids) == 0 {
 		return nil
 	}
 
-	ids, err := s.client.SMembers(ctx, streamSetKey(channel, streamID)).Result()
-	if err != nil {
-		return fmt.Errorf("list stream ids: %w", err)
-	}
-
-	keys := make([]string, 0, len(ids)+1)
+	keys := make([]string, 0, len(ids))
 	for _, id := range ids {
 		keys = append(keys, msgKey(channel, id))
 		if err := s.client.VRem(ctx, vecKey(channel), id).Err(); err != nil {
@@ -215,10 +212,22 @@ func (s *RedisLiveStore) ClearStream(ctx context.Context, channel, streamID stri
 		if err := s.client.SRem(ctx, channelSetKey(channel), id).Err(); err != nil {
 			return fmt.Errorf("remove from channel set: %w", err)
 		}
+		if streamID != "" {
+			if err := s.client.SRem(ctx, streamSetKey(channel, streamID), id).Err(); err != nil {
+				return fmt.Errorf("remove from stream set: %w", err)
+			}
+		}
 	}
-	keys = append(keys, streamSetKey(channel, streamID))
+
 	if err := s.client.Del(ctx, keys...).Err(); err != nil {
 		return fmt.Errorf("delete stream messages: %w", err)
+	}
+
+	// Drop the stream set key if it is now empty.
+	if streamID != "" {
+		if remaining, err := s.client.SMembers(ctx, streamSetKey(channel, streamID)).Result(); err == nil && len(remaining) == 0 {
+			_ = s.client.Del(ctx, streamSetKey(channel, streamID)).Err()
+		}
 	}
 	return nil
 }

@@ -13,8 +13,10 @@ type LiveStore interface {
 	Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Message, error)
 	// StreamMessages returns all live messages for a stream, oldest first.
 	StreamMessages(ctx context.Context, channel, streamID string) ([]Message, error)
-	// ClearStream removes all live messages for a stream.
-	ClearStream(ctx context.Context, channel, streamID string) error
+	// RemoveMessages removes exactly the live messages with the given IDs from
+	// this stream. It never removes a message that was not in the snapshot the
+	// caller passed, so a message added after the snapshot is read survives.
+	RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error
 	// DeleteUser removes all live messages authored by user in this channel.
 	DeleteUser(ctx context.Context, channel, user string) error
 }

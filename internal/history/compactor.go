@@ -33,8 +33,14 @@ func (c *defaultCompactor) Compact(ctx context.Context, channel, streamID string
 		return fmt.Errorf("load stream messages: %w", err)
 	}
 	if len(messages) == 0 {
-		// Nothing to compact. Clearing is a no-op and keeps the stream clean.
-		return c.live.ClearStream(ctx, channel, streamID)
+		return nil
+	}
+
+	// Snapshot the exact message IDs to remove. A message added after this
+	// point (e.g. while we summarize) is not in the snapshot and survives.
+	ids := make([]string, len(messages))
+	for i, m := range messages {
+		ids[i] = m.ID
 	}
 
 	groups := groupByConcept(messages)
@@ -74,8 +80,9 @@ func (c *defaultCompactor) Compact(ctx context.Context, channel, streamID string
 	}
 
 	// The archive commit succeeded; only now is it safe to drop the live data.
-	if err := c.live.ClearStream(ctx, channel, streamID); err != nil {
-		return fmt.Errorf("clear live stream: %w", err)
+	// Remove exactly the snapshot IDs so anything added since survives.
+	if err := c.live.RemoveMessages(ctx, channel, streamID, ids); err != nil {
+		return fmt.Errorf("remove live messages: %w", err)
 	}
 	return nil
 }
