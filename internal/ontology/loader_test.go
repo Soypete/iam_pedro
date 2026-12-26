@@ -1,6 +1,7 @@
 package ontology
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -301,8 +302,8 @@ func TestLoader_SubClassOfAngleBracketIRI(t *testing.T) {
 	}
 }
 
-func TestCanonicalConceptID(t *testing.T) {
-	tests := []struct {
+func TestParseConceptID(t *testing.T) {
+	valid := []struct {
 		name string
 		in   string
 		want string
@@ -310,15 +311,44 @@ func TestCanonicalConceptID(t *testing.T) {
 		{"prefixed name", "sw:Go", "sw:Go"},
 		{"trims angle brackets", "<sw:Go>", "sw:Go"},
 		{"trims whitespace", "  sw:Go  ", "sw:Go"},
-		{"empty", "", ""},
-		{"only brackets", "<>", ""},
-		{"only whitespace", "   ", ""},
+		{"brackets and whitespace", " < pedro:Uncategorized > ", "pedro:Uncategorized"},
 	}
-	for _, tt := range tests {
+	for _, tt := range valid {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := CanonicalConceptID(tt.in); got != tt.want {
-				t.Errorf("CanonicalConceptID(%q) = %q, want %q", tt.in, got, tt.want)
+			got, err := ParseConceptID(tt.in)
+			if err != nil {
+				t.Fatalf("ParseConceptID(%q) unexpected error: %v", tt.in, err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("ParseConceptID(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
+	}
+
+	invalid := []string{
+		"empty",
+		"only whitespace",
+		"no colon",
+		"colon first",
+		"colon last",
+		"two colons",
+		"only brackets",
+	}
+	for _, in := range invalid {
+		t.Run("invalid:"+in, func(t *testing.T) {
+			if _, err := ParseConceptID(in); !errors.Is(err, ErrInvalidConceptID) {
+				t.Errorf("ParseConceptID(%q) = err %v, want ErrInvalidConceptID", in, err)
+			}
+		})
+	}
+}
+
+func TestLoader_RejectsInvalidConceptURI(t *testing.T) {
+	ttl := "Go a skos:Concept ;\n" +
+		"    skos:prefLabel \"Go\" ;\n" +
+		"    .\n"
+	loader := NewLoader()
+	if err := loader.Load(strings.NewReader(ttl)); err == nil {
+		t.Fatal("expected error for a concept URI with no prefix:local form")
 	}
 }

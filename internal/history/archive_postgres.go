@@ -11,6 +11,8 @@ import (
 
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
+
+	"github.com/Soypete/twitch-llm-bot/internal/ontology"
 )
 
 // PostgresArchiveStore implements ArchiveStore on Postgres (pgvector). It
@@ -34,8 +36,8 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 	// Validate concept IDs and embedding dimensions before opening a
 	// transaction so a bad batch fails fast without touching the database.
 	for i, sum := range summaries {
-		if sum.ConceptID == "" {
-			return fmt.Errorf("summary %d has an empty concept ID", i)
+		if _, err := ontology.ParseConceptID(string(sum.ConceptID)); err != nil {
+			return fmt.Errorf("summary %d has an invalid concept ID %q: %w", i, sum.ConceptID, err)
 		}
 		if len(sum.Embedding) > 0 && len(sum.Embedding) != EmbeddingDim {
 			return fmt.Errorf("summary %d (%s) has a %d-dim embedding, want %d", i, sum.ConceptID, len(sum.Embedding), EmbeddingDim)

@@ -4,11 +4,16 @@
 // stream's live messages into the archive at stream end.
 package history
 
-import "time"
+import (
+	"time"
 
-// ConceptID identifies an ontology concept in Pedro's canonical prefixed-name
-// form (e.g. "sw:Go").
-type ConceptID string
+	"github.com/Soypete/twitch-llm-bot/internal/ontology"
+)
+
+// ConceptID is an ontology concept in its canonical prefixed-name form
+// (e.g. "sw:Go"). It is the ontology package's validated type, so a value can
+// only be produced through ontology.ParseConceptID.
+type ConceptID = ontology.ConceptID
 
 // EmbeddingDim is the dimension of every stored embedding
 // (nomic-embed-text-v1.5). WriteSession rejects non-empty embeddings of any

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Soypete/twitch-llm-bot/internal/ontology"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -113,6 +114,11 @@ func (s *RedisLiveStore) Add(ctx context.Context, msg Message) error {
 	}
 	if msg.StreamID == "" {
 		return fmt.Errorf("message stream ID is required")
+	}
+	for _, c := range msg.Concepts {
+		if _, err := ontology.ParseConceptID(string(c)); err != nil {
+			return fmt.Errorf("message %s has an invalid concept ID %q: %w", msg.ID, c, err)
+		}
 	}
 
 	concepts, err := marshalStrings(msg.Concepts)

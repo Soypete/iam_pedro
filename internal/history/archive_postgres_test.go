@@ -73,14 +73,16 @@ func countForStream(t *testing.T, store *PostgresArchiveStore, ctx context.Conte
 	return count
 }
 
-func TestPostgresArchiveStore_WriteSessionRejectsEmptyConceptID(t *testing.T) {
-	// Validation runs before the transaction, so a nil DB is fine: an empty
+func TestPostgresArchiveStore_WriteSessionRejectsInvalidConceptID(t *testing.T) {
+	// Validation runs before the transaction, so a nil DB is fine: a bad
 	// concept ID must be rejected without touching the database.
 	store := NewPostgresArchiveStore(nil)
 	session := StreamSession{StreamID: "s1", Channel: "soypetetech", StartedAt: time.Now(), EndedAt: time.Now(), MessageCount: 1}
-	summaries := []Summary{{StreamID: "s1", Channel: "soypetetech", ConceptID: "", Text: "x", MessageCount: 1, Users: []string{"a"}}}
-	if err := store.WriteSession(context.Background(), session, summaries); err == nil {
-		t.Fatal("expected error for empty concept ID")
+	for _, bad := range []ConceptID{"", "Go", "sw:Go:extra", ":Go"} {
+		summaries := []Summary{{StreamID: "s1", Channel: "soypetetech", ConceptID: bad, Text: "x", MessageCount: 1, Users: []string{"a"}}}
+		if err := store.WriteSession(context.Background(), session, summaries); err == nil {
+			t.Errorf("expected error for concept ID %q", bad)
+		}
 	}
 }
 

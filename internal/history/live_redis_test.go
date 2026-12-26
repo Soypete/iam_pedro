@@ -379,6 +379,9 @@ func TestRedisLiveStore_AddValidation(t *testing.T) {
 	if err := store.Add(ctx, Message{ID: "m1", Channel: "c"}); err == nil {
 		t.Error("expected error for empty stream ID")
 	}
+	if err := store.Add(ctx, Message{ID: "m1", Channel: "c", StreamID: "s1", Concepts: []ConceptID{"Go"}}); err == nil {
+		t.Error("expected error for a concept ID without a prefix:local form")
+	}
 	// A rejected message must not be stored.
 	if _, err := store.StreamMessages(ctx, "c", ""); err != nil {
 		t.Fatalf("StreamMessages: %v", err)
