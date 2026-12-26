@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,8 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 	if session.Channel == "" || session.StreamID == "" {
 		return fmt.Errorf("session requires a non-empty channel and stream ID")
 	}
+	// Normalize on a clone so the caller's summaries slice is left untouched.
+	summaries = slices.Clone(summaries)
 	for i, sum := range summaries {
 		if sum.Channel != session.Channel || sum.StreamID != session.StreamID {
 			return fmt.Errorf("summary %d key (%s/%s) does not match session (%s/%s): %w",
@@ -49,7 +52,7 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 		// Store the canonical form so "<sw:Go>" is filed as sw:Go.
 		summaries[i].ConceptID = parsed
 		if len(sum.Embedding) > 0 && len(sum.Embedding) != EmbeddingDim {
-			return fmt.Errorf("summary %d (%s) has a %d-dim embedding, want %d", i, sum.ConceptID, len(sum.Embedding), EmbeddingDim)
+			return fmt.Errorf("summary %d (%s) has a %d-dim embedding, want %d", i, parsed, len(sum.Embedding), EmbeddingDim)
 		}
 	}
 

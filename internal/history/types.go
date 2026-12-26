@@ -6,6 +6,7 @@ package history
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,7 +51,9 @@ type Message struct {
 // validateMessage checks that msg is well-formed for storage: it has an ID,
 // channel, and stream ID; a non-empty embedding of exactly dim dimensions (an
 // empty embedding is allowed and stored unsearchable, matching the archive);
-// and concept IDs that are all non-empty and valid.
+// and concept IDs that are all non-empty and valid. On success it rewrites
+// msg.Concepts with the canonical form, but on a clone (slices.Clone), so the
+// caller's original slice is left untouched.
 func validateMessage(msg *Message, dim int) error {
 	if msg.ID == "" {
 		return fmt.Errorf("message ID is required")
@@ -64,8 +67,10 @@ func validateMessage(msg *Message, dim int) error {
 	if len(msg.Embedding) > 0 && len(msg.Embedding) != dim {
 		return fmt.Errorf("message %s has a %d-dim embedding, want %d", msg.ID, len(msg.Embedding), dim)
 	}
-	// Parse each concept ID and store its canonical form back, so "<sw:Go>"
-	// and "  sw:Go  " are stored as sw:Go. An empty or malformed ID is rejected.
+	// Parse each concept ID and store its canonical form on a clone, so
+	// "<sw:Go>" and "  sw:Go  " are stored as sw:Go without mutating the
+	// caller's slice. An empty or malformed ID is rejected.
+	msg.Concepts = slices.Clone(msg.Concepts)
 	for i, c := range msg.Concepts {
 		parsed, err := ontology.ParseConceptID(string(c))
 		if err != nil {
