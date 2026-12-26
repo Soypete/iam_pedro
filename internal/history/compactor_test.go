@@ -1,0 +1,258 @@
+package history
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+type fakeLive struct {
+	messages  map[string][]Message
+	cleared   []string
+	streamErr error
+	clearErr  error
+}
+
+func newFakeLive() *fakeLive {
+	return &fakeLive{messages: make(map[string][]Message)}
+}
+
+func liveKey(channel, streamID string) string { return channel + "|" + streamID }
+
+func (f *fakeLive) Add(_ context.Context, msg Message) error {
+	f.messages[liveKey(msg.Channel, msg.StreamID)] = append(f.messages[liveKey(msg.Channel, msg.StreamID)], msg)
+	return nil
+}
+func (f *fakeLive) Search(_ context.Context, _ string, _ []float32, _ int) ([]Message, error) {
+	return nil, nil
+}
+func (f *fakeLive) StreamMessages(_ context.Context, channel, streamID string) ([]Message, error) {
+	if f.streamErr != nil {
+		return nil, f.streamErr
+	}
+	return f.messages[liveKey(channel, streamID)], nil
+}
+func (f *fakeLive) ClearStream(_ context.Context, channel, streamID string) error {
+	if f.clearErr != nil {
+		return f.clearErr
+	}
+	f.cleared = append(f.cleared, liveKey(channel, streamID))
+	delete(f.messages, liveKey(channel, streamID))
+	return nil
+}
+func (f *fakeLive) DeleteUser(_ context.Context, _ string, _ string) error { return nil }
+
+type fakeArchive struct {
+	written  []Summary
+	sessions []StreamSession
+	writeErr error
+}
+
+func (f *fakeArchive) WriteSession(_ context.Context, session StreamSession, summaries []Summary) error {
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	f.sessions = append(f.sessions, session)
+	f.written = append(f.written, summaries...)
+	return nil
+}
+func (f *fakeArchive) Search(_ context.Context, _ string, _ []float32, _ int) ([]Summary, error) {
+	return nil, nil
+}
+func (f *fakeArchive) DeleteUser(_ context.Context, _ string, _ string) error { return nil }
+
+type fakeSummarizer struct {
+	text  string
+	err   error
+	calls int
+}
+
+func (f *fakeSummarizer) Summarize(_ context.Context, _ string, _ []Message) (string, error) {
+	f.calls++
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.text, nil
+}
+
+type fakeEmbedder struct {
+	vec []float32
+	err error
+}
+
+func (f *fakeEmbedder) Embed(_ context.Context, _ string) ([]float32, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.vec, nil
+}
+
+func compactFixture() (*fakeLive, *fakeArchive, *fakeSummarizer, *fakeEmbedder, Compactor) {
+	live := newFakeLive()
+	archive := &fakeArchive{}
+	sum := &fakeSummarizer{text: "a summary"}
+	emb := &fakeEmbedder{vec: []float32{1, 0, 0}}
+	c := NewCompactor(live, archive, sum, emb)
+	return live, archive, sum, emb, c
+}
+
+func sampleMessages() []Message {
+	base := time.Now()
+	return []Message{
+		{ID: "1", Channel: "soypetetech", StreamID: "s1", User: "alice", Text: "go generics", Concepts: []string{"sw:Go"}, Time: base.Add(-2 * time.Minute)},
+		{ID: "2", Channel: "soypetetech", StreamID: "s1", User: "bob", Text: "go and rust", Concepts: []string{"sw:Go", "sw:Rust"}, Time: base.Add(-1 * time.Minute)},
+		{ID: "3", Channel: "soypetetech", StreamID: "s1", User: "carol", Text: "hello everyone", Concepts: nil, Time: base},
+	}
+}
+
+func TestCompactor_Success(t *testing.T) {
+	live, archive, sum, _, c := compactFixture()
+	ctx := context.Background()
+	for _, m := range sampleMessages() {
+		if err := live.Add(ctx, m); err != nil {
+			t.Fatalf("add: %v", err)
+		}
+	}
+
+	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	if len(archive.written) != 3 {
+		t.Fatalf("expected 3 summaries (Go, Rust, Uncategorized), got %d", len(archive.written))
+	}
+	// Sorted by concept ID: Uncategorized("") first.
+	if archive.written[0].ConceptID != Uncategorized {
+		t.Errorf("expected first summary to be Uncategorized, got %q", archive.written[0].ConceptID)
+	}
+	if len(archive.sessions) != 1 || archive.sessions[0].MessageCount != 3 {
+		t.Errorf("expected one session with 3 messages, got %+v", archive.sessions)
+	}
+	if len(live.cleared) != 1 {
+		t.Errorf("expected live stream cleared once, got %d", len(live.cleared))
+	}
+	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
+		t.Errorf("expected live messages cleared, got %d", len(got))
+	}
+	if sum.calls != 3 {
+		t.Errorf("expected 3 summarize calls, got %d", sum.calls)
+	}
+	// Go group has 2 messages (alice + bob), Rust has 1 (bob).
+	for _, s := range archive.written {
+		switch s.ConceptID {
+		case "sw:Go":
+			if s.MessageCount != 2 {
+				t.Errorf("Go group: expected 2 messages, got %d", s.MessageCount)
+			}
+		case "sw:Rust":
+			if s.MessageCount != 1 {
+				t.Errorf("Rust group: expected 1 message, got %d", s.MessageCount)
+			}
+		}
+	}
+}
+
+func TestCompactor_SummarizerFailure(t *testing.T) {
+	live, archive, sum, _, c := compactFixture()
+	sum.err = errors.New("summarizer down")
+	ctx := context.Background()
+	for _, m := range sampleMessages() {
+		_ = live.Add(ctx, m)
+	}
+
+	if err := c.Compact(ctx, "soypetetech", "s1"); err == nil {
+		t.Fatal("expected error on summarizer failure")
+	}
+	if len(archive.written) != 0 {
+		t.Errorf("expected nothing written on summarizer failure, got %d", len(archive.written))
+	}
+	if len(live.cleared) != 0 {
+		t.Errorf("expected Redis untouched on summarizer failure, got %d clears", len(live.cleared))
+	}
+	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 3 {
+		t.Errorf("expected live messages intact, got %d", len(got))
+	}
+}
+
+func TestCompactor_CommitFailure(t *testing.T) {
+	live, archive, _, _, c := compactFixture()
+	archive.writeErr = errors.New("commit failed")
+	ctx := context.Background()
+	for _, m := range sampleMessages() {
+		_ = live.Add(ctx, m)
+	}
+
+	if err := c.Compact(ctx, "soypetetech", "s1"); err == nil {
+		t.Fatal("expected error on commit failure")
+	}
+	if len(live.cleared) != 0 {
+		t.Errorf("expected Redis untouched on commit failure, got %d clears", len(live.cleared))
+	}
+	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 3 {
+		t.Errorf("expected live messages intact, got %d", len(got))
+	}
+}
+
+func TestCompactor_DoubleRun(t *testing.T) {
+	live, archive, _, _, c := compactFixture()
+	ctx := context.Background()
+	for _, m := range sampleMessages() {
+		_ = live.Add(ctx, m)
+	}
+
+	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
+		t.Fatalf("first Compact: %v", err)
+	}
+	first := len(archive.written)
+	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
+		t.Fatalf("second Compact: %v", err)
+	}
+	if len(archive.written) != first {
+		t.Errorf("second run should not write again: got %d summaries, want %d", len(archive.written), first)
+	}
+}
+
+func TestCompactor_EmptyStream(t *testing.T) {
+	live, archive, _, _, c := compactFixture()
+	ctx := context.Background()
+
+	if err := c.Compact(ctx, "soypetetech", "s-empty"); err != nil {
+		t.Fatalf("Compact empty: %v", err)
+	}
+	if len(archive.written) != 0 {
+		t.Errorf("expected no summaries for empty stream, got %d", len(archive.written))
+	}
+	if len(live.cleared) != 1 {
+		t.Errorf("expected a clear call for empty stream, got %d", len(live.cleared))
+	}
+}
+
+func TestGroupByConcept(t *testing.T) {
+	msgs := []Message{
+		{User: "a", Concepts: []string{"sw:Go", "sw:Rust"}},
+		{User: "b", Concepts: []string{"sw:Go"}},
+		{User: "c", Concepts: nil},
+	}
+	groups := groupByConcept(msgs)
+	if len(groups) != 3 {
+		t.Fatalf("expected 3 groups, got %d", len(groups))
+	}
+	if len(groups["sw:Go"]) != 2 {
+		t.Errorf("Go group: expected 2, got %d", len(groups["sw:Go"]))
+	}
+	if len(groups["sw:Rust"]) != 1 {
+		t.Errorf("Rust group: expected 1, got %d", len(groups["sw:Rust"]))
+	}
+	if len(groups[Uncategorized]) != 1 {
+		t.Errorf("Uncategorized group: expected 1, got %d", len(groups[Uncategorized]))
+	}
+}
+
+func TestDistinctUsers(t *testing.T) {
+	msgs := []Message{{User: "bob"}, {User: "alice"}, {User: "bob"}}
+	got := distinctUsers(msgs)
+	if len(got) != 2 || got[0] != "alice" || got[1] != "bob" {
+		t.Errorf("distinctUsers = %v, want [alice bob]", got)
+	}
+}

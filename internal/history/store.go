@@ -42,3 +42,12 @@ type Embedder interface {
 type Summarizer interface {
 	Summarize(ctx context.Context, conceptID string, messages []Message) (string, error)
 }
+
+// Compactor moves a stream's live messages into the archive at stream end.
+type Compactor interface {
+	// Compact groups the stream's live messages by concept, summarizes each
+	// group, writes the archive in one transaction, and clears the live
+	// messages only after the commit succeeds. It is idempotent: running it
+	// twice for the same stream is safe.
+	Compact(ctx context.Context, channel, streamID string) error
+}
