@@ -97,6 +97,64 @@ func TestLoader_GetClassByLabel(t *testing.T) {
 	}
 }
 
+func TestLoader_GetClassByLabelAltLabel(t *testing.T) {
+	loader := NewLoader()
+	if err := loader.LoadTwitchTopics(); err != nil {
+		t.Fatalf("failed to load TTL: %v", err)
+	}
+
+	// "Golang" is an alt label of the Go class, not its prefLabel.
+	byAlt := loader.GetClassByLabel("Golang")
+	if byAlt == nil {
+		t.Fatal("expected GetClassByLabel to resolve alt label Golang")
+	}
+	if byAlt.URI != "sw:Go" {
+		t.Errorf("expected Golang to map to sw:Go, got %q", byAlt.URI)
+	}
+
+	byPref := loader.GetClassByLabel("Go")
+	if byPref == nil {
+		t.Fatal("expected to find Go class by prefLabel")
+	}
+	if byPref.URI != byAlt.URI {
+		t.Errorf("expected prefLabel and altLabel to resolve to the same class, got %q and %q", byPref.URI, byAlt.URI)
+	}
+}
+
+func TestLoader_GetClassesStableOrder(t *testing.T) {
+	loader := NewLoader()
+	if err := loader.LoadTwitchTopics(); err != nil {
+		t.Fatalf("failed to load TTL: %v", err)
+	}
+
+	classes := loader.GetClasses()
+	if len(classes) == 0 {
+		t.Fatal("expected classes")
+	}
+	for i := 1; i < len(classes); i++ {
+		if classes[i-1].URI > classes[i].URI {
+			t.Errorf("classes not sorted by URI at index %d: %q > %q", i, classes[i-1].URI, classes[i].URI)
+		}
+	}
+}
+
+func TestLoader_GetSearchTermsStableOrder(t *testing.T) {
+	loader := NewLoader()
+	if err := loader.LoadTwitchTopics(); err != nil {
+		t.Fatalf("failed to load TTL: %v", err)
+	}
+
+	terms := loader.GetSearchTerms()
+	if len(terms) == 0 {
+		t.Fatal("expected search terms")
+	}
+	for i := 1; i < len(terms); i++ {
+		if terms[i-1] > terms[i] {
+			t.Errorf("terms not sorted at index %d: %q > %q", i, terms[i-1], terms[i])
+		}
+	}
+}
+
 func TestLoader_FileNotFound(t *testing.T) {
 	loader := NewLoader()
 	err := loader.LoadTTL("nonexistent.ttl")
