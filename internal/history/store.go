@@ -3,13 +3,42 @@ package history
 import (
 	"context"
 	"errors"
+	"fmt"
 )
 
 // ErrClearAfterCommit indicates that the archive commit succeeded but the
 // subsequent live clear failed. The archive is durable and complete; the
-// caller may safely retry, because a re-run on an already-compacted session
-// does not modify the archive and will simply finish the clear.
+// caller should retry the clear with Compactor.FinishClear, passing the IDs
+// carried by the returned *ClearAfterCommitError.
 var ErrClearAfterCommit = errors.New("archive committed but live clear failed")
+
+// ErrAlreadyCompacted is returned by WriteSession when the stream has already
+// been compacted. The archive is left untouched; the caller must not clear any
+// live messages, because the messages it just re-read were not archived by this
+// call (they are late messages left for an explicit recompaction).
+var ErrAlreadyCompacted = errors.New("stream already compacted")
+
+// ClearAfterCommitError is returned when the archive commit succeeded but the
+// live clear failed. It carries the archived message IDs so a retry can clear
+// exactly those (and only those) via Compactor.FinishClear, never touching a
+// late message that was never archived. It matches ErrClearAfterCommit via
+// errors.Is.
+type ClearAfterCommitError struct {
+	// IDs are the live message IDs that were archived and must be cleared.
+	IDs []string
+	// Err is the underlying clear failure.
+	Err error
+}
+
+func (e *ClearAfterCommitError) Error() string {
+	return fmt.Sprintf("%s: %v", ErrClearAfterCommit, e.Err)
+}
+
+func (e *ClearAfterCommitError) Unwrap() error { return e.Err }
+
+func (e *ClearAfterCommitError) Is(target error) bool {
+	return target == ErrClearAfterCommit
+}
 
 // LiveStore holds live (not yet compacted) chat messages for the current
 // window. Implementations must tag every stored key with a TTL so live data

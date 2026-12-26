@@ -2,8 +2,6 @@ package history
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -50,24 +48,26 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Lock the session row (if any) and check whether it is already compacted.
-	var compactedAt sql.NullTime
-	err = tx.QueryRowxContext(ctx,
-		`SELECT compacted_at FROM stream_sessions WHERE channel = $1 AND stream_id = $2 FOR UPDATE`,
-		session.Channel, session.StreamID).Scan(&compactedAt)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("check compacted: %w", err)
-	}
-	if compactedAt.Valid {
-		// Already compacted: leave the existing archive untouched.
-		return nil
-	}
-
-	if _, err := tx.ExecContext(ctx, `
+	// Insert the session row. ON CONFLICT DO NOTHING makes the first writer
+	// win: if the row already exists the stream is already compacted, and we
+	// must not replace or shrink the archive. RowsAffected()==0 signals that
+	// case (it also avoids a PK error on a concurrent first write).
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO stream_sessions (channel, stream_id, started_at, ended_at, message_count, compacted_at)
-		VALUES ($1, $2, $3, $4, $5, NOW())`,
-		session.Channel, session.StreamID, session.StartedAt, session.EndedAt, session.MessageCount); err != nil {
+		VALUES ($1, $2, $3, $4, $5, NOW())
+		ON CONFLICT (channel, stream_id) DO NOTHING`,
+		session.Channel, session.StreamID, session.StartedAt, session.EndedAt, session.MessageCount)
+	if err != nil {
 		return fmt.Errorf("insert session: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rows affected: %w", err)
+	}
+	if affected == 0 {
+		// Already compacted: leave the existing archive untouched and tell the
+		// caller so it does not clear live messages it never archived.
+		return ErrAlreadyCompacted
 	}
 
 	for _, sum := range summaries {

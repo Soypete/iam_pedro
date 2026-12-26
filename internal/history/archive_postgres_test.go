@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -161,9 +162,9 @@ func TestPostgresArchiveStore_Real(t *testing.T) {
 	})
 
 	t.Run("WriteSession is idempotent", func(t *testing.T) {
-		// Re-run with the same data; it must not error or duplicate.
-		if err := store.WriteSession(ctx, session, summaries); err != nil {
-			t.Fatalf("WriteSession (2nd): %v", err)
+		// A re-run reports ErrAlreadyCompacted and must not duplicate.
+		if err := store.WriteSession(ctx, session, summaries); !errors.Is(err, ErrAlreadyCompacted) {
+			t.Fatalf("expected ErrAlreadyCompacted on re-run, got %v", err)
 		}
 		results, err := store.Search(ctx, channel, goQuery, 10)
 		if err != nil {
@@ -182,9 +183,9 @@ func TestPostgresArchiveStore_Real(t *testing.T) {
 
 	t.Run("re-run with a subset does not shrink the archive", func(t *testing.T) {
 		// A retry that sees fewer messages (e.g. TTL expiry) must not drop the
-		// summaries already archived.
-		if err := store.WriteSession(ctx, session, summaries[:1]); err != nil {
-			t.Fatalf("WriteSession subset: %v", err)
+		// summaries already archived. It reports ErrAlreadyCompacted.
+		if err := store.WriteSession(ctx, session, summaries[:1]); !errors.Is(err, ErrAlreadyCompacted) {
+			t.Fatalf("expected ErrAlreadyCompacted on subset re-run, got %v", err)
 		}
 		count := countForStream(t, store, ctx, channel, streamID)
 		if count != len(summaries) {
@@ -199,8 +200,8 @@ func TestPostgresArchiveStore_Real(t *testing.T) {
 			StreamID: streamID, Channel: channel, ConceptID: "sw:Py",
 			Text: "Late python chat.", Embedding: testVec(2), MessageCount: 1, Users: []string{"dave"},
 		})
-		if err := store.WriteSession(ctx, session, extra); err != nil {
-			t.Fatalf("WriteSession extra: %v", err)
+		if err := store.WriteSession(ctx, session, extra); !errors.Is(err, ErrAlreadyCompacted) {
+			t.Fatalf("expected ErrAlreadyCompacted on extra re-run, got %v", err)
 		}
 		count := countForStream(t, store, ctx, channel, streamID)
 		if count != len(summaries) {

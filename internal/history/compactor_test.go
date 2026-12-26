@@ -82,7 +82,8 @@ func (f *fakeArchive) DeleteUser(_ context.Context, _ string, _ string) (int, er
 
 // compactedArchive models the "compacted at most once" contract: the first
 // WriteSession records the summaries and marks the stream compacted; any later
-// WriteSession is a no-op so a re-run cannot shrink or duplicate the archive.
+// WriteSession returns ErrAlreadyCompacted so a re-run cannot shrink or
+// duplicate the archive, and the Compactor knows not to clear live data.
 type compactedArchive struct {
 	compacted bool
 	summaries []Summary
@@ -91,7 +92,7 @@ type compactedArchive struct {
 
 func (f *compactedArchive) WriteSession(_ context.Context, session StreamSession, summaries []Summary) error {
 	if f.compacted {
-		return nil
+		return ErrAlreadyCompacted
 	}
 	f.compacted = true
 	f.sessions = append(f.sessions, session)
@@ -310,9 +311,18 @@ func TestCompactor_ClearFailureRetryFinishesClear(t *testing.T) {
 		_ = live.Add(ctx, m)
 	}
 
-	// First run: archive commits, live clear fails.
-	if err := c.Compact(ctx, "soypetetech", "s1"); !errors.Is(err, ErrClearAfterCommit) {
+	// First run: archive commits, live clear fails. The error carries the
+	// archived IDs so a retry can clear exactly those.
+	err := c.Compact(ctx, "soypetetech", "s1")
+	if !errors.Is(err, ErrClearAfterCommit) {
 		t.Fatalf("expected ErrClearAfterCommit, got %v", err)
+	}
+	var cae *ClearAfterCommitError
+	if !errors.As(err, &cae) {
+		t.Fatalf("expected *ClearAfterCommitError, got %T", err)
+	}
+	if len(cae.IDs) != 3 {
+		t.Fatalf("expected 3 archived IDs, got %v", cae.IDs)
 	}
 	if len(archive.summaries) != 3 {
 		t.Fatalf("expected 3 summaries committed, got %d", len(archive.summaries))
@@ -321,15 +331,52 @@ func TestCompactor_ClearFailureRetryFinishesClear(t *testing.T) {
 		t.Fatalf("expected live messages intact after failed clear, got %d", len(got))
 	}
 
-	// Retry: the archive is a no-op and the clear finishes.
-	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
-		t.Fatalf("retry Compact: %v", err)
+	// Retry the clear with the archived IDs: only those are removed.
+	if err := c.FinishClear(ctx, "soypetetech", "s1", cae.IDs); err != nil {
+		t.Fatalf("FinishClear: %v", err)
 	}
 	if len(archive.summaries) != 3 {
-		t.Errorf("expected archive unchanged after retry, got %d summaries", len(archive.summaries))
+		t.Errorf("expected archive unchanged after FinishClear, got %d summaries", len(archive.summaries))
 	}
 	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
-		t.Errorf("expected live cleared after retry, got %d", len(got))
+		t.Errorf("expected live cleared after FinishClear, got %d", len(got))
+	}
+}
+
+// TestCompactor_RerunDoesNotClearLateMessages is the regression test for the
+// round-2 data-loss bug: a re-run on an already-compacted stream must not
+// delete live messages it never archived.
+func TestCompactor_RerunDoesNotClearLateMessages(t *testing.T) {
+	live := newFakeLive()
+	archive := &compactedArchive{}
+	sum := &fakeSummarizer{text: "a summary"}
+	emb := &fakeEmbedder{vec: []float32{1, 0, 0}}
+	c := NewCompactor(live, archive, sum, emb)
+	ctx := context.Background()
+
+	// First compaction: one message, compacted and cleared.
+	_ = live.Add(ctx, Message{ID: "1", Channel: "soypetetech", StreamID: "s1", User: "alice", Text: "go", Concepts: []ConceptID{"sw:Go"}, Time: time.Now()})
+	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
+		t.Fatalf("first Compact: %v", err)
+	}
+	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
+		t.Fatalf("expected live cleared after first compact, got %d", len(got))
+	}
+
+	// A late message arrives after compaction.
+	_ = live.Add(ctx, Message{ID: "late", Channel: "soypetetech", StreamID: "s1", User: "dave", Text: "late", Concepts: []ConceptID{"sw:Go"}, Time: time.Now()})
+
+	// Re-running Compact must NOT clear the late message: the archive reports
+	// ErrAlreadyCompacted, so Compact leaves live data untouched.
+	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
+		t.Fatalf("second Compact: %v", err)
+	}
+	got, _ := live.StreamMessages(ctx, "soypetetech", "s1")
+	if len(got) != 1 || got[0].ID != "late" {
+		t.Errorf("expected the late message to survive the re-run, got %+v", got)
+	}
+	if len(archive.summaries) != 1 {
+		t.Errorf("expected archive unchanged, got %d summaries", len(archive.summaries))
 	}
 }
 

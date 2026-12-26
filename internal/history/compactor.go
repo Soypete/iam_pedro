@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -24,9 +25,15 @@ func NewCompactor(live LiveSource, archive ArchiveSink, summarize Summarizer, em
 
 // Compact groups the stream's live messages by concept, summarizes each group,
 // writes the archive in one transaction, and clears the live messages only
-// after the commit succeeds. It is idempotent: running it twice for the same
-// stream is safe. A message contributes to every concept it matches; a message
-// that matches none is grouped under Uncategorized.
+// after the commit succeeds. A message contributes to every concept it matches;
+// a message that matches none is grouped under Uncategorized.
+//
+// Re-running Compact for an already-compacted stream is safe but does not clear
+// live data: the archive write reports ErrAlreadyCompacted, so the live
+// messages (late arrivals) are left in place for an explicit recompaction. If
+// the archive commit succeeds but the live clear fails, Compact returns a
+// *ClearAfterCommitError carrying the archived IDs; retry the clear with
+// FinishClear, which clears exactly those IDs.
 func (c *Compactor) Compact(ctx context.Context, channel, streamID string) error {
 	messages, err := c.live.StreamMessages(ctx, channel, streamID)
 	if err != nil {
@@ -76,15 +83,33 @@ func (c *Compactor) Compact(ctx context.Context, channel, streamID string) error
 		MessageCount: len(messages),
 	}
 	if err := c.archive.WriteSession(ctx, session, summaries); err != nil {
+		if errors.Is(err, ErrAlreadyCompacted) {
+			// The archive already holds this stream. The live messages we just
+			// re-read were not archived by this call (they are late messages),
+			// so we must not clear them. They stay live for an explicit
+			// recompaction.
+			return nil
+		}
 		return fmt.Errorf("write session: %w", err)
 	}
 
 	// The archive commit succeeded; only now is it safe to drop the live data.
 	// Remove exactly the snapshot IDs so anything added since survives. If the
-	// clear fails, the archive is already durable: surface ErrClearAfterCommit
-	// so the caller can retry safely (a re-run is a no-op on the archive).
+	// clear fails, the archive is already durable: carry the archived IDs in a
+	// ClearAfterCommitError so a retry (Compactor.FinishClear) clears only them.
 	if err := c.live.RemoveMessages(ctx, channel, streamID, ids); err != nil {
-		return fmt.Errorf("remove live messages: %w", fmt.Errorf("%w: %v", ErrClearAfterCommit, err))
+		return &ClearAfterCommitError{IDs: ids, Err: fmt.Errorf("remove live messages: %w", err)}
+	}
+	return nil
+}
+
+// FinishClear clears the live messages with the given IDs from this stream. It
+// is the retry path for a Compact that committed the archive but failed to clear
+// the live data (a *ClearAfterCommitError): it clears exactly the IDs the
+// archive holds, so it never removes a late message that was never archived.
+func (c *Compactor) FinishClear(ctx context.Context, channel, streamID string, ids []string) error {
+	if err := c.live.RemoveMessages(ctx, channel, streamID, ids); err != nil {
+		return &ClearAfterCommitError{IDs: ids, Err: fmt.Errorf("finish clear: %w", err)}
 	}
 	return nil
 }

@@ -7,7 +7,9 @@ CREATE TABLE IF NOT EXISTS stream_sessions (
     started_at    TIMESTAMPTZ NOT NULL,
     ended_at      TIMESTAMPTZ NOT NULL,
     message_count INTEGER NOT NULL DEFAULT 0,
-    compacted_at  TIMESTAMPTZ,
+    -- compacted_at is the tombstone: once a stream is compacted the row is
+    -- never pruned, so a re-run can tell the stream is already in the archive.
+    compacted_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (channel, stream_id)
 );
