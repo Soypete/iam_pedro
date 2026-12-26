@@ -2,6 +2,8 @@ package history
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -24,8 +26,9 @@ func NewPostgresArchiveStore(db *sqlx.DB) *PostgresArchiveStore {
 var _ ArchiveStore = (*PostgresArchiveStore)(nil)
 
 // WriteSession persists a stream's summaries atomically in one transaction.
-// It is idempotent: the stream's previous summaries and concepts are replaced
-// by the new set, so running it twice for the same stream is safe.
+// A stream is compacted at most once: the first successful write marks the
+// session compacted, and any later WriteSession for the same stream is a
+// no-op, so a re-run can never replace or shrink the archive.
 func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -33,23 +36,24 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO stream_sessions (stream_id, channel, started_at, ended_at, message_count)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (stream_id) DO UPDATE SET
-			channel = EXCLUDED.channel,
-			started_at = EXCLUDED.started_at,
-			ended_at = EXCLUDED.ended_at,
-			message_count = EXCLUDED.message_count`,
-		session.StreamID, session.Channel, session.StartedAt, session.EndedAt, session.MessageCount); err != nil {
-		return fmt.Errorf("upsert session: %w", err)
+	// Lock the session row (if any) and check whether it is already compacted.
+	var compactedAt sql.NullTime
+	err = tx.QueryRowxContext(ctx,
+		`SELECT compacted_at FROM stream_sessions WHERE stream_id = $1 FOR UPDATE`,
+		session.StreamID).Scan(&compactedAt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check compacted: %w", err)
+	}
+	if compactedAt.Valid {
+		// Already compacted: leave the existing archive untouched.
+		return nil
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM session_summaries WHERE stream_id = $1`, session.StreamID); err != nil {
-		return fmt.Errorf("clear summaries: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM session_concepts WHERE stream_id = $1`, session.StreamID); err != nil {
-		return fmt.Errorf("clear concepts: %w", err)
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO stream_sessions (stream_id, channel, started_at, ended_at, message_count, compacted_at)
+		VALUES ($1, $2, $3, $4, $5, NOW())`,
+		session.StreamID, session.Channel, session.StartedAt, session.EndedAt, session.MessageCount); err != nil {
+		return fmt.Errorf("insert session: %w", err)
 	}
 
 	for _, sum := range summaries {

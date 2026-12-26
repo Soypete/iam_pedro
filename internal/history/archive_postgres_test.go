@@ -53,6 +53,24 @@ func testVec(hot int) []float32 {
 	return v
 }
 
+// countForStream returns how many of this stream's summaries a channel search
+// returns. The one-hot query is close enough that every test summary falls
+// within the limit.
+func countForStream(t *testing.T, store *PostgresArchiveStore, ctx context.Context, channel, streamID string) int {
+	t.Helper()
+	results, err := store.Search(ctx, channel, testVec(0), 100)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	count := 0
+	for _, r := range results {
+		if r.StreamID == streamID {
+			count++
+		}
+	}
+	return count
+}
+
 func TestPostgresArchiveStore_Real(t *testing.T) {
 	pg := realPostgres(t)
 	store := NewPostgresArchiveStore(pg.DB())
@@ -144,6 +162,34 @@ func TestPostgresArchiveStore_Real(t *testing.T) {
 		}
 		if count != len(summaries) {
 			t.Errorf("expected %d summaries for our stream after re-write, got %d", len(summaries), count)
+		}
+	})
+
+	t.Run("re-run with a subset does not shrink the archive", func(t *testing.T) {
+		// A retry that sees fewer messages (e.g. TTL expiry) must not drop the
+		// summaries already archived.
+		if err := store.WriteSession(ctx, session, summaries[:1]); err != nil {
+			t.Fatalf("WriteSession subset: %v", err)
+		}
+		count := countForStream(t, store, ctx, channel, streamID)
+		if count != len(summaries) {
+			t.Errorf("expected %d summaries after subset re-run, got %d", len(summaries), count)
+		}
+	})
+
+	t.Run("re-run with extra late messages does not duplicate", func(t *testing.T) {
+		// A retry that sees more messages (late arrivals) must not add
+		// duplicate summaries; late messages are left for recompaction.
+		extra := append(append([]Summary{}, summaries...), Summary{
+			StreamID: streamID, Channel: channel, ConceptID: "sw:Py",
+			Text: "Late python chat.", Embedding: testVec(2), MessageCount: 1, Users: []string{"dave"},
+		})
+		if err := store.WriteSession(ctx, session, extra); err != nil {
+			t.Fatalf("WriteSession extra: %v", err)
+		}
+		count := countForStream(t, store, ctx, channel, streamID)
+		if count != len(summaries) {
+			t.Errorf("expected %d summaries after extra re-run, got %d", len(summaries), count)
 		}
 	})
 

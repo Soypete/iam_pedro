@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS stream_sessions (
     started_at    TIMESTAMPTZ NOT NULL,
     ended_at      TIMESTAMPTZ NOT NULL,
     message_count INTEGER NOT NULL DEFAULT 0,
+    compacted_at  TIMESTAMPTZ,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

@@ -80,6 +80,44 @@ func (f *fakeArchive) Search(_ context.Context, _ string, _ []float32, _ int) ([
 }
 func (f *fakeArchive) DeleteUser(_ context.Context, _ string, _ string) error { return nil }
 
+// compactedArchive models the "compacted at most once" contract: the first
+// WriteSession records the summaries and marks the stream compacted; any later
+// WriteSession is a no-op so a re-run cannot shrink or duplicate the archive.
+type compactedArchive struct {
+	compacted bool
+	summaries []Summary
+	sessions  []StreamSession
+}
+
+func (f *compactedArchive) WriteSession(_ context.Context, session StreamSession, summaries []Summary) error {
+	if f.compacted {
+		return nil
+	}
+	f.compacted = true
+	f.sessions = append(f.sessions, session)
+	f.summaries = append(f.summaries, summaries...)
+	return nil
+}
+func (f *compactedArchive) Search(_ context.Context, _ string, _ []float32, _ int) ([]Summary, error) {
+	return nil, nil
+}
+func (f *compactedArchive) DeleteUser(_ context.Context, _ string, _ string) error { return nil }
+
+// flakyLive wraps fakeLive and makes the first RemoveMessages call fail, to
+// model a commit that succeeds but whose live clear fails.
+type flakyLive struct {
+	*fakeLive
+	failFirst bool
+}
+
+func (f *flakyLive) RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error {
+	if f.failFirst {
+		f.failFirst = false
+		return errors.New("clear failed")
+	}
+	return f.fakeLive.RemoveMessages(ctx, channel, streamID, ids)
+}
+
 type fakeSummarizer struct {
 	text  string
 	err   error
@@ -254,6 +292,42 @@ func TestCompactor_CommitFailure(t *testing.T) {
 	}
 	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 3 {
 		t.Errorf("expected live messages intact, got %d", len(got))
+	}
+}
+
+func TestCompactor_ClearFailureRetryFinishesClear(t *testing.T) {
+	base := newFakeLive()
+	live := &flakyLive{fakeLive: base, failFirst: true}
+	archive := &compactedArchive{}
+	sum := &fakeSummarizer{text: "a summary"}
+	emb := &fakeEmbedder{vec: []float32{1, 0, 0}}
+	c := NewCompactor(live, archive, sum, emb)
+	ctx := context.Background()
+
+	for _, m := range sampleMessages() {
+		_ = live.Add(ctx, m)
+	}
+
+	// First run: archive commits, live clear fails.
+	if err := c.Compact(ctx, "soypetetech", "s1"); !errors.Is(err, ErrClearAfterCommit) {
+		t.Fatalf("expected ErrClearAfterCommit, got %v", err)
+	}
+	if len(archive.summaries) != 3 {
+		t.Fatalf("expected 3 summaries committed, got %d", len(archive.summaries))
+	}
+	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 3 {
+		t.Fatalf("expected live messages intact after failed clear, got %d", len(got))
+	}
+
+	// Retry: the archive is a no-op and the clear finishes.
+	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
+		t.Fatalf("retry Compact: %v", err)
+	}
+	if len(archive.summaries) != 3 {
+		t.Errorf("expected archive unchanged after retry, got %d summaries", len(archive.summaries))
+	}
+	if got, _ := live.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
+		t.Errorf("expected live cleared after retry, got %d", len(got))
 	}
 }
 

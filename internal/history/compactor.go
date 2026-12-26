@@ -80,9 +80,11 @@ func (c *defaultCompactor) Compact(ctx context.Context, channel, streamID string
 	}
 
 	// The archive commit succeeded; only now is it safe to drop the live data.
-	// Remove exactly the snapshot IDs so anything added since survives.
+	// Remove exactly the snapshot IDs so anything added since survives. If the
+	// clear fails, the archive is already durable: surface ErrClearAfterCommit
+	// so the caller can retry safely (a re-run is a no-op on the archive).
 	if err := c.live.RemoveMessages(ctx, channel, streamID, ids); err != nil {
-		return fmt.Errorf("remove live messages: %w", err)
+		return fmt.Errorf("remove live messages: %w", fmt.Errorf("%w: %v", ErrClearAfterCommit, err))
 	}
 	return nil
 }

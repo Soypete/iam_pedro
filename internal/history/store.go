@@ -1,6 +1,15 @@
 package history
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrClearAfterCommit indicates that the archive commit succeeded but the
+// subsequent live clear failed. The archive is durable and complete; the
+// caller may safely retry, because a re-run on an already-compacted session
+// does not modify the archive and will simply finish the clear.
+var ErrClearAfterCommit = errors.New("archive committed but live clear failed")
 
 // LiveStore holds live (not yet compacted) chat messages for the current
 // window. Implementations must tag every stored key with a TTL so live data
@@ -25,7 +34,12 @@ type LiveStore interface {
 // summaries, never raw chat.
 type ArchiveStore interface {
 	// WriteSession persists a stream's summaries atomically in one
-	// transaction. It is idempotent: writing the same stream twice is safe.
+	// transaction. A stream is compacted at most once: the first successful
+	// write marks the session compacted, and any later WriteSession for the
+	// same stream is a no-op. This guarantees a re-run (late messages, TTL
+	// expiry, or a retry after a failed live clear) can never replace or
+	// shrink the archive. Messages that arrive after the first compaction are
+	// left for an explicit recompaction.
 	WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error
 	// Search returns the most similar archived summaries in this channel to
 	// the query embedding, up to limit.
