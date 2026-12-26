@@ -193,6 +193,36 @@ func TestPostgresArchiveStore_Real(t *testing.T) {
 		}
 	})
 
+	t.Run("same stream ID on two channels is stored separately", func(t *testing.T) {
+		otherChannel := "other-channel"
+		otherSession := StreamSession{
+			StreamID:     streamID, // same stream ID as the primary stream
+			Channel:      otherChannel,
+			StartedAt:    started,
+			EndedAt:      ended,
+			MessageCount: 1,
+		}
+		otherSummary := []Summary{{
+			StreamID:     streamID,
+			Channel:      otherChannel,
+			ConceptID:    "sw:Rust",
+			Text:         "Rust talk on the other channel.",
+			Embedding:    testVec(3),
+			MessageCount: 1,
+			Users:        []string{"zoe"},
+		}}
+		if err := store.WriteSession(ctx, otherSession, otherSummary); err != nil {
+			t.Fatalf("WriteSession other channel: %v", err)
+		}
+		// Both channels must keep their own summaries for the same stream ID.
+		if got := countForStream(t, store, ctx, channel, streamID); got != len(summaries) {
+			t.Errorf("expected %d summaries on %s, got %d", len(summaries), channel, got)
+		}
+		if got := countForStream(t, store, ctx, otherChannel, streamID); got != 1 {
+			t.Errorf("expected 1 summary on %s, got %d", otherChannel, got)
+		}
+	})
+
 	t.Run("DeleteUser removes their summaries", func(t *testing.T) {
 		if err := store.DeleteUser(ctx, channel, "alice"); err != nil {
 			t.Fatalf("DeleteUser: %v", err)

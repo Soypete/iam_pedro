@@ -39,8 +39,8 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 	// Lock the session row (if any) and check whether it is already compacted.
 	var compactedAt sql.NullTime
 	err = tx.QueryRowxContext(ctx,
-		`SELECT compacted_at FROM stream_sessions WHERE stream_id = $1 FOR UPDATE`,
-		session.StreamID).Scan(&compactedAt)
+		`SELECT compacted_at FROM stream_sessions WHERE channel = $1 AND stream_id = $2 FOR UPDATE`,
+		session.Channel, session.StreamID).Scan(&compactedAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("check compacted: %w", err)
 	}
@@ -50,23 +50,23 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO stream_sessions (stream_id, channel, started_at, ended_at, message_count, compacted_at)
+		INSERT INTO stream_sessions (channel, stream_id, started_at, ended_at, message_count, compacted_at)
 		VALUES ($1, $2, $3, $4, $5, NOW())`,
-		session.StreamID, session.Channel, session.StartedAt, session.EndedAt, session.MessageCount); err != nil {
+		session.Channel, session.StreamID, session.StartedAt, session.EndedAt, session.MessageCount); err != nil {
 		return fmt.Errorf("insert session: %w", err)
 	}
 
 	for _, sum := range summaries {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO session_summaries (stream_id, concept_id, summary, embedding, message_count, users)
-			VALUES ($1, $2, $3, $4, $5, $6)`,
-			sum.StreamID, sum.ConceptID, sum.Text, vectorLiteral(sum.Embedding), sum.MessageCount, pq.Array(sum.Users)); err != nil {
+			INSERT INTO session_summaries (channel, stream_id, concept_id, summary, embedding, message_count, users)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			session.Channel, session.StreamID, sum.ConceptID, sum.Text, vectorLiteral(sum.Embedding), sum.MessageCount, pq.Array(sum.Users)); err != nil {
 			return fmt.Errorf("insert summary %s: %w", sum.ConceptID, err)
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO session_concepts (stream_id, concept_id, message_count)
-			VALUES ($1, $2, $3)`,
-			sum.StreamID, sum.ConceptID, sum.MessageCount); err != nil {
+			INSERT INTO session_concepts (channel, stream_id, concept_id, message_count)
+			VALUES ($1, $2, $3, $4)`,
+			session.Channel, session.StreamID, sum.ConceptID, sum.MessageCount); err != nil {
 			return fmt.Errorf("insert concept %s: %w", sum.ConceptID, err)
 		}
 	}
@@ -85,11 +85,10 @@ func (s *PostgresArchiveStore) Search(ctx context.Context, channel string, embed
 	}
 	vec := vectorLiteral(embedding)
 	query := `
-		SELECT s.stream_id, s.concept_id, s.summary, s.message_count, s.users, s.created_at, ss.channel
-		FROM session_summaries s
-		JOIN stream_sessions ss ON ss.stream_id = s.stream_id
-		WHERE ss.channel = $1 AND s.embedding IS NOT NULL
-		ORDER BY s.embedding <=> $2
+		SELECT stream_id, concept_id, summary, message_count, users, created_at, channel
+		FROM session_summaries
+		WHERE channel = $1 AND embedding IS NOT NULL
+		ORDER BY embedding <=> $2
 		LIMIT $3`
 	var rows []summaryRow
 	if err := s.db.SelectContext(ctx, &rows, query, channel, vec, limit); err != nil {
@@ -133,9 +132,8 @@ func (s *PostgresArchiveStore) DeleteUser(ctx context.Context, channel, user str
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM session_summaries s
-		WHERE s.stream_id IN (SELECT stream_id FROM stream_sessions WHERE channel = $1)
-		  AND $2 = ANY(s.users)`, channel, user); err != nil {
+		DELETE FROM session_summaries
+		WHERE channel = $1 AND $2 = ANY(users)`, channel, user); err != nil {
 		return fmt.Errorf("delete user summaries: %w", err)
 	}
 
@@ -143,14 +141,15 @@ func (s *PostgresArchiveStore) DeleteUser(ctx context.Context, channel, user str
 		DELETE FROM session_concepts sc
 		WHERE NOT EXISTS (
 			SELECT 1 FROM session_summaries s
-			WHERE s.stream_id = sc.stream_id AND s.concept_id = sc.concept_id)`); err != nil {
+			WHERE s.channel = sc.channel AND s.stream_id = sc.stream_id AND s.concept_id = sc.concept_id)`); err != nil {
 		return fmt.Errorf("prune concepts: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM stream_sessions ss
 		WHERE NOT EXISTS (
-			SELECT 1 FROM session_summaries s WHERE s.stream_id = ss.stream_id)`); err != nil {
+			SELECT 1 FROM session_summaries s
+			WHERE s.channel = ss.channel AND s.stream_id = ss.stream_id)`); err != nil {
 		return fmt.Errorf("prune sessions: %w", err)
 	}
 
