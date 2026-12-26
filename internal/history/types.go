@@ -6,6 +6,11 @@ package history
 
 import "time"
 
+// EmbeddingDim is the dimension of every stored embedding
+// (nomic-embed-text-v1.5). WriteSession rejects non-empty embeddings of any
+// other length before touching the database.
+const EmbeddingDim = 768
+
 // Uncategorized is the concept ID used for messages that matched no ontology
 // concept, so they are still grouped and summarized rather than dropped.
 const Uncategorized = ""

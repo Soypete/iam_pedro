@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,14 @@ var _ ArchiveStore = (*PostgresArchiveStore)(nil)
 // session compacted, and any later WriteSession for the same stream is a
 // no-op, so a re-run can never replace or shrink the archive.
 func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamSession, summaries []Summary) error {
+	// Validate embedding dimensions before opening a transaction so a bad
+	// batch fails fast without touching the database.
+	for i, sum := range summaries {
+		if len(sum.Embedding) > 0 && len(sum.Embedding) != EmbeddingDim {
+			return fmt.Errorf("summary %d (%s) has a %d-dim embedding, want %d", i, sum.ConceptID, len(sum.Embedding), EmbeddingDim)
+		}
+	}
+
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -57,10 +66,16 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 	}
 
 	for _, sum := range summaries {
+		// An empty embedding is stored as NULL (not vector-searchable); a
+		// non-empty one is validated to EmbeddingDim above.
+		var embedding any
+		if len(sum.Embedding) > 0 {
+			embedding = vectorLiteral(sum.Embedding)
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO session_summaries (channel, stream_id, concept_id, summary, embedding, message_count, users)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			session.Channel, session.StreamID, sum.ConceptID, sum.Text, vectorLiteral(sum.Embedding), sum.MessageCount, pq.Array(sum.Users)); err != nil {
+			session.Channel, session.StreamID, sum.ConceptID, sum.Text, embedding, sum.MessageCount, pq.Array(sum.Users)); err != nil {
 			return fmt.Errorf("insert summary %s: %w", sum.ConceptID, err)
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -80,6 +95,9 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 // Search returns the most similar archived summaries in this channel to the
 // query embedding, up to limit.
 func (s *PostgresArchiveStore) Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Summary, error) {
+	if len(embedding) == 0 {
+		return nil, nil
+	}
 	if limit <= 0 {
 		limit = 10
 	}
@@ -159,20 +177,24 @@ func (s *PostgresArchiveStore) DeleteUser(ctx context.Context, channel, user str
 	return nil
 }
 
-// vectorLiteral converts a float32 slice to the pgvector text form
-// ("[0.1,0.2,...]"). An empty slice yields "[]" so the column stays NULL-free
-// only when a real embedding is present.
+// vectorLiteral converts a non-empty float32 slice to the pgvector text form
+// ("[0.1,0.2,...]") using shortest round-trip 'g' formatting so no precision
+// is lost. Callers must pass nil for an empty embedding (stored as NULL); this
+// returns "" for an empty slice and must not be used in that case.
 func vectorLiteral(arr []float32) string {
 	if len(arr) == 0 {
-		return "[]"
+		return ""
 	}
 	var b strings.Builder
 	b.WriteByte('[')
+	buf := make([]byte, 0, 24)
 	for i, v := range arr {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		fmt.Fprintf(&b, "%f", v)
+		buf = buf[:0]
+		buf = strconv.AppendFloat(buf, float64(v), 'g', -1, 32)
+		b.Write(buf)
 	}
 	b.WriteByte(']')
 	return b.String()

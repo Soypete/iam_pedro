@@ -16,9 +16,11 @@ func TestVectorLiteral(t *testing.T) {
 		in   []float32
 		want string
 	}{
-		{"empty", nil, "[]"},
-		{"single", []float32{0.5}, "[0.500000]"},
-		{"multi", []float32{0.1, -0.2, 1}, "[0.100000,-0.200000,1.000000]"},
+		{"empty", nil, ""},
+		{"single", []float32{0.5}, "[0.5]"},
+		{"multi", []float32{0.1, -0.2, 1}, "[0.1,-0.2,1]"},
+		// 'g' keeps small magnitudes that %f would round to 0.000000.
+		{"tiny", []float32{1e-7}, "[1e-07]"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -220,6 +222,48 @@ func TestPostgresArchiveStore_Real(t *testing.T) {
 		}
 		if got := countForStream(t, store, ctx, otherChannel, streamID); got != 1 {
 			t.Errorf("expected 1 summary on %s, got %d", otherChannel, got)
+		}
+	})
+
+	t.Run("empty embedding stores NULL", func(t *testing.T) {
+		nullStreamID := streamID + "-null"
+		nullSession := StreamSession{StreamID: nullStreamID, Channel: channel, StartedAt: started, EndedAt: ended, MessageCount: 1}
+		nullSummary := []Summary{{
+			StreamID: nullStreamID, Channel: channel, ConceptID: "sw:Go",
+			Text: "No embedding.", Embedding: nil, MessageCount: 1, Users: []string{"alice"},
+		}}
+		if err := store.WriteSession(ctx, nullSession, nullSummary); err != nil {
+			t.Fatalf("WriteSession with empty embedding: %v", err)
+		}
+		var n int
+		if err := pg.DB().GetContext(ctx, &n,
+			`SELECT count(*) FROM session_summaries WHERE channel=$1 AND stream_id=$2 AND embedding IS NULL`,
+			channel, nullStreamID); err != nil {
+			t.Fatalf("count null: %v", err)
+		}
+		if n != 1 {
+			t.Errorf("expected 1 NULL-embedding summary, got %d", n)
+		}
+	})
+
+	t.Run("wrong-dimension embedding rejected before commit", func(t *testing.T) {
+		badStreamID := streamID + "-bad"
+		badSession := StreamSession{StreamID: badStreamID, Channel: channel, StartedAt: started, EndedAt: ended, MessageCount: 1}
+		badSummary := []Summary{{
+			StreamID: badStreamID, Channel: channel, ConceptID: "sw:Go",
+			Text: "Bad dims.", Embedding: []float32{1, 2, 3}, MessageCount: 1, Users: []string{"alice"},
+		}}
+		if err := store.WriteSession(ctx, badSession, badSummary); err == nil {
+			t.Fatal("expected error for wrong-dimension embedding")
+		}
+		var n int
+		if err := pg.DB().GetContext(ctx, &n,
+			`SELECT count(*) FROM stream_sessions WHERE channel=$1 AND stream_id=$2`,
+			channel, badStreamID); err != nil {
+			t.Fatalf("count sessions: %v", err)
+		}
+		if n != 0 {
+			t.Errorf("expected no session written on dimension error, got %d", n)
 		}
 	})
 

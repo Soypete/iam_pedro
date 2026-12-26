@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS session_summaries (
 
 CREATE INDEX IF NOT EXISTS idx_session_summaries_stream ON session_summaries (channel, stream_id);
 CREATE INDEX IF NOT EXISTS idx_session_summaries_embedding
-    ON session_summaries USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+    ON session_summaries USING hnsw (embedding vector_cosine_ops);
 
 -- +goose Down
 DROP INDEX IF EXISTS idx_session_summaries_embedding;
