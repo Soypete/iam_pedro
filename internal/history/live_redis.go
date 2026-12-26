@@ -238,13 +238,9 @@ func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID s
 	if err := s.client.Del(ctx, keys...).Err(); err != nil {
 		return fmt.Errorf("delete stream messages: %w", err)
 	}
-
-	// Drop the stream set key if it is now empty.
-	if streamID != "" {
-		if remaining, err := s.client.SMembers(ctx, streamSetKey(channel, streamID)).Result(); err == nil && len(remaining) == 0 {
-			_ = s.client.Del(ctx, streamSetKey(channel, streamID)).Err()
-		}
-	}
+	// Redis drops a set automatically when its last member is removed, so no
+	// manual cleanup is needed (and a SMembers-then-Del here would race with a
+	// concurrent add).
 	return nil
 }
 

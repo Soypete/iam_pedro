@@ -27,6 +27,7 @@ type fakeRedis struct {
 	expiries      map[string]time.Duration
 	hgetErrs      map[string]error
 	pipelineExecs int
+	delKeys       []string
 	closed        bool
 }
 
@@ -85,6 +86,7 @@ func (f *fakeRedis) HGetAll(ctx context.Context, key string) *redis.MapStringStr
 func (f *fakeRedis) Del(ctx context.Context, keys ...string) *redis.IntCmd {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.delKeys = append(f.delKeys, keys...)
 	var n int64
 	for _, k := range keys {
 		if _, ok := f.hashes[k]; ok {
@@ -478,6 +480,29 @@ func TestRedisLiveStore_RemoveMessages(t *testing.T) {
 	for _, m := range got {
 		if m.ID == "m1" {
 			t.Error("removed message m1 should not be searchable")
+		}
+	}
+}
+
+// TestRedisLiveStore_RemoveMessagesNeverDeletesStreamSetKey guards the old
+// SMembers-then-Del race: emptying a stream must not Del the stream-set key
+// (Redis drops empty sets itself), so a concurrent add cannot be wiped.
+func TestRedisLiveStore_RemoveMessagesNeverDeletesStreamSetKey(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("only", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the sole message, which empties the stream set.
+	if err := store.RemoveMessages(ctx, "soypetetech", "s1", []string{"only"}); err != nil {
+		t.Fatalf("RemoveMessages: %v", err)
+	}
+
+	for _, k := range f.delKeys {
+		if k == streamSetKey("soypetetech", "s1") {
+			t.Fatalf("RemoveMessages must not Del the stream-set key %q (race with a concurrent add)", k)
 		}
 	}
 }
