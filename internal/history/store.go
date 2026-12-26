@@ -77,9 +77,10 @@ type ArchiveStore interface {
 	ArchiveSearcher
 	// DeleteUser removes every archived summary in this channel that names
 	// user, matching the username case-insensitively. A summary is deleted
-	// whole (not a user-scoped copy), so other users in that summary lose it
-	// too; streams left with no summaries are pruned, scoped to this channel.
-	// It returns the number of summary rows removed.
+	// whole (not a user-scoped copy). It does not prune stream_sessions rows:
+	// those are the compacted_at tombstones, and removing one would let the
+	// stream be compacted again and bring the deleted content back. It returns
+	// the number of summary rows removed.
 	DeleteUser(ctx context.Context, channel, user string) (int, error)
 }
 
