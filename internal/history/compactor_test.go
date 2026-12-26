@@ -78,7 +78,7 @@ func (f *fakeArchive) WriteSession(_ context.Context, session StreamSession, sum
 func (f *fakeArchive) Search(_ context.Context, _ string, _ []float32, _ int) ([]Summary, error) {
 	return nil, nil
 }
-func (f *fakeArchive) DeleteUser(_ context.Context, _ string, _ string) error { return nil }
+func (f *fakeArchive) DeleteUser(_ context.Context, _ string, _ string) (int, error) { return 0, nil }
 
 // compactedArchive models the "compacted at most once" contract: the first
 // WriteSession records the summaries and marks the stream compacted; any later
@@ -101,7 +101,9 @@ func (f *compactedArchive) WriteSession(_ context.Context, session StreamSession
 func (f *compactedArchive) Search(_ context.Context, _ string, _ []float32, _ int) ([]Summary, error) {
 	return nil, nil
 }
-func (f *compactedArchive) DeleteUser(_ context.Context, _ string, _ string) error { return nil }
+func (f *compactedArchive) DeleteUser(_ context.Context, _ string, _ string) (int, error) {
+	return 0, nil
+}
 
 // flakyLive wraps fakeLive and makes the first RemoveMessages call fail, to
 // model a commit that succeeds but whose live clear fails.

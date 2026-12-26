@@ -278,18 +278,51 @@ func TestPostgresArchiveStore_Real(t *testing.T) {
 		}
 	})
 
-	t.Run("DeleteUser removes their summaries", func(t *testing.T) {
-		if err := store.DeleteUser(ctx, channel, "alice"); err != nil {
+	t.Run("DeleteUser removes their summaries case-insensitively", func(t *testing.T) {
+		// A dedicated stream with one summary naming a unique user, so the
+		// removed count is deterministic.
+		ds := streamID + "-deluser"
+		dsess := StreamSession{StreamID: ds, Channel: channel, StartedAt: started, EndedAt: ended, MessageCount: 1}
+		dsum := []Summary{{StreamID: ds, Channel: channel, ConceptID: "sw:Go", Text: "x", Embedding: testVec(0), MessageCount: 1, Users: []string{"deluseronly"}}}
+		if err := store.WriteSession(ctx, dsess, dsum); err != nil {
+			t.Fatalf("WriteSession: %v", err)
+		}
+		// "DELUSERONLY" must match "deluseronly" and remove exactly that one
+		// summary (the whole summary, 1 row).
+		removed, err := store.DeleteUser(ctx, channel, "DELUSERONLY")
+		if err != nil {
 			t.Fatalf("DeleteUser: %v", err)
 		}
-		results, err := store.Search(ctx, channel, goQuery, 10)
-		if err != nil {
-			t.Fatalf("Search: %v", err)
+		if removed != 1 {
+			t.Errorf("expected 1 summary removed, got %d", removed)
 		}
-		for _, r := range results {
-			if r.StreamID == streamID && r.ConceptID == "sw:Go" {
-				t.Errorf("expected alice's Go summary to be gone after DeleteUser")
-			}
+		if got := countForStream(t, store, ctx, channel, ds); got != 0 {
+			t.Errorf("expected the dedicated stream's summary to be gone, got %d", got)
+		}
+	})
+
+	t.Run("DeleteUser prune is scoped to the channel", func(t *testing.T) {
+		// Seed an empty session (no summaries) in another channel. Deleting a
+		// user in the primary channel must not prune it (the old global prune
+		// would have).
+		emptyChannel := "prune-scope-channel"
+		emptyStream := streamID + "-empty"
+		if _, err := pg.DB().ExecContext(ctx,
+			`INSERT INTO stream_sessions (stream_id, channel, started_at, ended_at, message_count) VALUES ($1,$2,$3,$4,0)`,
+			emptyStream, emptyChannel, started, ended); err != nil {
+			t.Fatalf("seed empty session: %v", err)
+		}
+		if _, err := store.DeleteUser(ctx, channel, "prunescopetarget"); err != nil {
+			t.Fatalf("DeleteUser: %v", err)
+		}
+		var n int
+		if err := pg.DB().GetContext(ctx, &n,
+			`SELECT count(*) FROM stream_sessions WHERE channel=$1 AND stream_id=$2`,
+			emptyChannel, emptyStream); err != nil {
+			t.Fatalf("count: %v", err)
+		}
+		if n != 1 {
+			t.Errorf("expected the other channel's empty session to survive, got %d", n)
 		}
 	})
 }

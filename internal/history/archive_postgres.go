@@ -137,33 +137,41 @@ type summaryRow struct {
 	CreatedAt    time.Time      `db:"created_at"`
 }
 
-// DeleteUser removes archived summaries that name user in this channel, then
-// cleans up sessions that no longer reference any summary.
-func (s *PostgresArchiveStore) DeleteUser(ctx context.Context, channel, user string) error {
+// DeleteUser removes every archived summary in this channel that names user,
+// matching the username case-insensitively. A summary is deleted whole (not a
+// user-scoped copy). Streams in this channel left with no summaries are pruned.
+// It returns the number of summary rows removed.
+func (s *PostgresArchiveStore) DeleteUser(ctx context.Context, channel, user string) (int, error) {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
+		return 0, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		DELETE FROM session_summaries
-		WHERE channel = $1 AND $2 = ANY(users)`, channel, user); err != nil {
-		return fmt.Errorf("delete user summaries: %w", err)
+		WHERE channel = $1 AND EXISTS (
+			SELECT 1 FROM unnest(users) AS u WHERE lower(u) = lower($2))`, channel, user)
+	if err != nil {
+		return 0, fmt.Errorf("delete user summaries: %w", err)
+	}
+	removed, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("rows affected: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM stream_sessions ss
-		WHERE NOT EXISTS (
+		WHERE ss.channel = $1 AND NOT EXISTS (
 			SELECT 1 FROM session_summaries s
-			WHERE s.channel = ss.channel AND s.stream_id = ss.stream_id)`); err != nil {
-		return fmt.Errorf("prune sessions: %w", err)
+			WHERE s.channel = ss.channel AND s.stream_id = ss.stream_id)`, channel); err != nil {
+		return 0, fmt.Errorf("prune sessions: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit: %w", err)
+		return 0, fmt.Errorf("commit: %w", err)
 	}
-	return nil
+	return int(removed), nil
 }
 
 // vectorLiteral converts a non-empty float32 slice to the pgvector text form

@@ -44,8 +44,12 @@ type ArchiveStore interface {
 	// Search returns the most similar archived summaries in this channel to
 	// the query embedding, up to limit.
 	Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Summary, error)
-	// DeleteUser removes archived summaries that name user in this channel.
-	DeleteUser(ctx context.Context, channel, user string) error
+	// DeleteUser removes every archived summary in this channel that names
+	// user, matching the username case-insensitively. A summary is deleted
+	// whole (not a user-scoped copy), so other users in that summary lose it
+	// too; streams left with no summaries are pruned, scoped to this channel.
+	// It returns the number of summary rows removed.
+	DeleteUser(ctx context.Context, channel, user string) (int, error)
 }
 
 // Embedder generates a vector for a single piece of text.
