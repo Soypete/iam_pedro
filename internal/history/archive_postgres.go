@@ -38,6 +38,10 @@ func (s *PostgresArchiveStore) WriteSession(ctx context.Context, session StreamS
 		return fmt.Errorf("session requires a non-empty channel and stream ID")
 	}
 	for i, sum := range summaries {
+		if sum.Channel != session.Channel || sum.StreamID != session.StreamID {
+			return fmt.Errorf("summary %d key (%s/%s) does not match session (%s/%s): %w",
+				i, sum.Channel, sum.StreamID, session.Channel, session.StreamID, ErrSessionKeyMismatch)
+		}
 		if _, err := ontology.ParseConceptID(string(sum.ConceptID)); err != nil {
 			return fmt.Errorf("summary %d has an invalid concept ID %q: %w", i, sum.ConceptID, err)
 		}

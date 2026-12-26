@@ -87,6 +87,40 @@ func TestPostgresArchiveStore_WriteSessionRejectsInvalidConceptID(t *testing.T) 
 	}
 }
 
+// TestPostgresArchiveStore_WriteSessionRejectsBadSessionKey is DB-free: the
+// session key is validated before the transaction, so a nil DB is fine.
+func TestPostgresArchiveStore_WriteSessionRejectsBadSessionKey(t *testing.T) {
+	store := NewPostgresArchiveStore(nil)
+	summaries := []Summary{{StreamID: "s1", Channel: "soypetetech", ConceptID: "sw:Go", Text: "x", MessageCount: 1, Users: []string{"a"}}}
+	for _, session := range []StreamSession{
+		{StreamID: "s1", Channel: "", StartedAt: time.Now(), EndedAt: time.Now(), MessageCount: 1},
+		{StreamID: "", Channel: "soypetetech", StartedAt: time.Now(), EndedAt: time.Now(), MessageCount: 1},
+		{StreamID: "", Channel: "", StartedAt: time.Now(), EndedAt: time.Now(), MessageCount: 1},
+	} {
+		if err := store.WriteSession(context.Background(), session, summaries); err == nil {
+			t.Errorf("expected error for session key (%q/%q)", session.Channel, session.StreamID)
+		}
+	}
+}
+
+// TestPostgresArchiveStore_WriteSessionRejectsMismatchedSummaryKey is DB-free:
+// a summary whose Channel or StreamID differs from the session's is rejected
+// with ErrSessionKeyMismatch before the transaction.
+func TestPostgresArchiveStore_WriteSessionRejectsMismatchedSummaryKey(t *testing.T) {
+	store := NewPostgresArchiveStore(nil)
+	session := StreamSession{StreamID: "s1", Channel: "soypetetech", StartedAt: time.Now(), EndedAt: time.Now(), MessageCount: 1}
+	for name, sum := range map[string]Summary{
+		"wrong stream":  {StreamID: "s2", Channel: "soypetetech", ConceptID: "sw:Go", Text: "x", MessageCount: 1, Users: []string{"a"}},
+		"wrong channel": {StreamID: "s1", Channel: "other", ConceptID: "sw:Go", Text: "x", MessageCount: 1, Users: []string{"a"}},
+		"both wrong":    {StreamID: "s2", Channel: "other", ConceptID: "sw:Go", Text: "x", MessageCount: 1, Users: []string{"a"}},
+	} {
+		err := store.WriteSession(context.Background(), session, []Summary{sum})
+		if !errors.Is(err, ErrSessionKeyMismatch) {
+			t.Errorf("%s: expected ErrSessionKeyMismatch, got %v", name, err)
+		}
+	}
+}
+
 func TestPostgresArchiveStore_Real(t *testing.T) {
 	pg := realPostgres(t)
 	store := NewPostgresArchiveStore(pg.DB())

@@ -19,6 +19,11 @@ var ErrClearAfterCommit = errors.New("archive committed but live clear failed")
 // returns it so a re-run is visible, not silently nil.
 var ErrAlreadyCompacted = errors.New("stream already compacted")
 
+// ErrSessionKeyMismatch is returned by WriteSession when a summary's Channel or
+// StreamID does not match the session's. A summary must belong to the session it
+// is written under; a mismatch would file it under the wrong stream.
+var ErrSessionKeyMismatch = errors.New("summary does not match the session key")
+
 // ClearAfterCommitError is returned when the archive commit succeeded but the
 // live clear failed. It carries the archived message IDs so a retry can clear
 // exactly those (and only those) via Compactor.FinishClear, never touching a
