@@ -430,9 +430,17 @@ func TestRedisLiveStore_AddValidation(t *testing.T) {
 	if err := store.Add(ctx, Message{ID: "m1", Channel: "c", StreamID: "s1", Concepts: []ConceptID{"Go"}}); err == nil {
 		t.Error("expected error for a concept ID without a prefix:local form")
 	}
-	// A rejected message must not be stored.
-	if _, err := store.StreamMessages(ctx, "c", ""); err != nil {
+	if err := store.Add(ctx, Message{ID: "m1", Channel: "c", StreamID: "s1", Embedding: []float32{1, 0, 0}}); err == nil {
+		t.Error("expected error for a 3-dim embedding (this store expects 2)")
+	}
+	// A rejected message must not be stored: the last full-key candidate
+	// (m1/c/s1) was rejected for its concept ID, so that stream is empty.
+	got, err := store.StreamMessages(ctx, "c", "s1")
+	if err != nil {
 		t.Fatalf("StreamMessages: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("expected no stored messages after rejection, got %d", len(got))
 	}
 }
 
