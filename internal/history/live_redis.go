@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -10,6 +11,10 @@ import (
 
 	"github.com/redis/go-redis/v9"
 )
+
+// errMessageNotFound is returned by loadMessage when a message hash is missing
+// (e.g. it expired). Callers skip these; every other error is propagated.
+var errMessageNotFound = errors.New("live message not found")
 
 const (
 	// defaultLiveTTL is how long a live message is kept before it expires.
@@ -165,7 +170,10 @@ func (s *RedisLiveStore) Search(ctx context.Context, channel string, embedding [
 	for _, id := range ids {
 		m, err := s.loadMessage(ctx, channel, id)
 		if err != nil {
-			continue // expired or missing; skip
+			if errors.Is(err, errMessageNotFound) {
+				continue // expired or missing; skip
+			}
+			return nil, err
 		}
 		msgs = append(msgs, m)
 	}
@@ -187,7 +195,10 @@ func (s *RedisLiveStore) StreamMessages(ctx context.Context, channel, streamID s
 	for _, id := range ids {
 		m, err := s.loadMessage(ctx, channel, id)
 		if err != nil {
-			continue
+			if errors.Is(err, errMessageNotFound) {
+				continue
+			}
+			return nil, err
 		}
 		msgs = append(msgs, m)
 	}
@@ -243,7 +254,10 @@ func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) e
 	for _, id := range ids {
 		m, err := s.loadMessage(ctx, channel, id)
 		if err != nil {
-			continue
+			if errors.Is(err, errMessageNotFound) {
+				continue
+			}
+			return err
 		}
 		if m.User != user {
 			continue
@@ -278,7 +292,7 @@ func (s *RedisLiveStore) loadMessage(ctx context.Context, channel, id string) (M
 		return Message{}, err
 	}
 	if len(fields) == 0 {
-		return Message{}, fmt.Errorf("message %s not found", id)
+		return Message{}, errMessageNotFound
 	}
 
 	msg := Message{
@@ -294,10 +308,14 @@ func (s *RedisLiveStore) loadMessage(ctx context.Context, channel, id string) (M
 		}
 	}
 	if c, ok := fields["concepts"]; ok {
-		_ = json.Unmarshal([]byte(c), &msg.Concepts)
+		if err := json.Unmarshal([]byte(c), &msg.Concepts); err != nil {
+			return Message{}, fmt.Errorf("unmarshal concepts for %s: %w", id, err)
+		}
 	}
 	if e, ok := fields["embedding"]; ok {
-		_ = json.Unmarshal([]byte(e), &msg.Embedding)
+		if err := json.Unmarshal([]byte(e), &msg.Embedding); err != nil {
+			return Message{}, fmt.Errorf("unmarshal embedding for %s: %w", id, err)
+		}
 	}
 	return msg, nil
 }

@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -24,6 +25,7 @@ type fakeRedis struct {
 	sets     map[string]map[string]struct{}
 	vectors  map[string]map[string][]float64
 	expiries map[string]time.Duration
+	hgetErrs map[string]error
 	closed   bool
 }
 
@@ -33,7 +35,22 @@ func newFakeRedis() *fakeRedis {
 		sets:     make(map[string]map[string]struct{}),
 		vectors:  make(map[string]map[string][]float64),
 		expiries: make(map[string]time.Duration),
+		hgetErrs: make(map[string]error),
 	}
+}
+
+// setHGetErr makes HGetAll for key return err (models a transient Redis error).
+func (f *fakeRedis) setHGetErr(key string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hgetErrs[key] = err
+}
+
+// dropHash removes a message hash, simulating TTL expiry.
+func (f *fakeRedis) dropHash(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.hashes, key)
 }
 
 func (f *fakeRedis) HSet(ctx context.Context, key string, values ...interface{}) *redis.IntCmd {
@@ -56,6 +73,10 @@ func (f *fakeRedis) HGetAll(ctx context.Context, key string) *redis.MapStringStr
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cmd := redis.NewMapStringStringCmd(ctx, "hgetall")
+	if err, ok := f.hgetErrs[key]; ok {
+		cmd.SetErr(err)
+		return cmd
+	}
 	cmd.SetVal(f.hashes[key])
 	return cmd
 }
@@ -478,6 +499,51 @@ func TestRedisLiveStore_SearchEmptyEmbedding(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("expected no results for empty embedding, got %d", len(got))
+	}
+}
+
+// TestRedisLiveStore_PropagatesTransientError ensures a non-not-found error
+// from loading a hash is propagated, not silently skipped.
+func TestRedisLiveStore_PropagatesTransientError(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	f.setHGetErr(msgKey("soypetetech", "m1"), errors.New("connection reset"))
+
+	if _, err := store.StreamMessages(ctx, "soypetetech", "s1"); err == nil {
+		t.Error("expected transient error to be propagated from StreamMessages")
+	}
+	if _, err := store.Search(ctx, "soypetetech", []float32{1, 0}, 10); err == nil {
+		t.Error("expected transient error to be propagated from Search")
+	}
+	if err := store.DeleteUser(ctx, "soypetetech", "u"); err == nil {
+		t.Error("expected transient error to be propagated from DeleteUser")
+	}
+}
+
+// TestRedisLiveStore_SkipsMissingMessage ensures a missing (expired) hash is
+// skipped, not treated as an error.
+func TestRedisLiveStore_SkipsMissingMessage(t *testing.T) {
+	f := newFakeRedis()
+	store := NewRedisLiveStore(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	// Expire the hash but leave it in the stream set.
+	f.dropHash(msgKey("soypetetech", "m1"))
+
+	got, err := store.StreamMessages(ctx, "soypetetech", "s1")
+	if err != nil {
+		t.Fatalf("expected missing message to be skipped, got error: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("expected no messages, got %d", len(got))
 	}
 }
 
