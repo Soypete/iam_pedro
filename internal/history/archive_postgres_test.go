@@ -1,0 +1,164 @@
+package history
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/Soypete/twitch-llm-bot/database"
+	"github.com/Soypete/twitch-llm-bot/logging"
+)
+
+func TestVectorLiteral(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []float32
+		want string
+	}{
+		{"empty", nil, "[]"},
+		{"single", []float32{0.5}, "[0.500000]"},
+		{"multi", []float32{0.1, -0.2, 1}, "[0.100000,-0.200000,1.000000]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := vectorLiteral(tt.in); got != tt.want {
+				t.Errorf("vectorLiteral(%v) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// realPostgres returns a migrated *Postgres pointed at PEDRO_TEST_POSTGRES_URL,
+// or skips the test when the variable is unset.
+func realPostgres(t *testing.T) *database.Postgres {
+	t.Helper()
+	url := os.Getenv("PEDRO_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("PEDRO_TEST_POSTGRES_URL not set; skipping real Postgres test")
+	}
+	t.Setenv("POSTGRES_URL", url)
+	pg, err := database.NewPostgres(logging.Default())
+	if err != nil {
+		t.Fatalf("connect to test postgres: %v", err)
+	}
+	t.Cleanup(func() { pg.Close() })
+	return pg
+}
+
+// testVec returns a 768-dim one-hot vector (matches the vector(768) column).
+func testVec(hot int) []float32 {
+	v := make([]float32, 768)
+	v[hot] = 1
+	return v
+}
+
+func TestPostgresArchiveStore_Real(t *testing.T) {
+	pg := realPostgres(t)
+	store := NewPostgresArchiveStore(pg.DB())
+	ctx := context.Background()
+
+	streamID := "test-stream-" + time.Now().Format("20060102150405.000000000")
+	channel := "soypetetech"
+	started := time.Now().Add(-time.Hour)
+	ended := time.Now()
+
+	session := StreamSession{
+		StreamID:     streamID,
+		Channel:      channel,
+		StartedAt:    started,
+		EndedAt:      ended,
+		MessageCount: 5,
+	}
+	summaries := []Summary{
+		{
+			StreamID:     streamID,
+			Channel:      channel,
+			ConceptID:    "sw:Go",
+			Text:         "Talked about Go generics and slices.",
+			Embedding:    testVec(0),
+			MessageCount: 3,
+			Users:        []string{"alice", "bob"},
+		},
+		{
+			StreamID:     streamID,
+			Channel:      channel,
+			ConceptID:    Uncategorized,
+			Text:         "General chat and greetings.",
+			Embedding:    testVec(1),
+			MessageCount: 2,
+			Users:        []string{"carol"},
+		},
+	}
+	goQuery := testVec(0)
+
+	t.Run("WriteSession", func(t *testing.T) {
+		if err := store.WriteSession(ctx, session, summaries); err != nil {
+			t.Fatalf("WriteSession: %v", err)
+		}
+	})
+
+	t.Run("Search returns matching channel", func(t *testing.T) {
+		results, err := store.Search(ctx, channel, goQuery, 10)
+		if err != nil {
+			t.Fatalf("Search: %v", err)
+		}
+		// Our stream's Go summary should be present (query is close to it).
+		found := false
+		for _, r := range results {
+			if r.StreamID == streamID && r.ConceptID == "sw:Go" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("expected to find our Go summary in results, got %d results", len(results))
+		}
+	})
+
+	t.Run("Search other channel returns none of ours", func(t *testing.T) {
+		results, err := store.Search(ctx, "some-other-channel", goQuery, 10)
+		if err != nil {
+			t.Fatalf("Search: %v", err)
+		}
+		for _, r := range results {
+			if r.StreamID == streamID {
+				t.Errorf("expected no results from our stream for a different channel")
+			}
+		}
+	})
+
+	t.Run("WriteSession is idempotent", func(t *testing.T) {
+		// Re-run with the same data; it must not error or duplicate.
+		if err := store.WriteSession(ctx, session, summaries); err != nil {
+			t.Fatalf("WriteSession (2nd): %v", err)
+		}
+		results, err := store.Search(ctx, channel, goQuery, 10)
+		if err != nil {
+			t.Fatalf("Search: %v", err)
+		}
+		count := 0
+		for _, r := range results {
+			if r.StreamID == streamID {
+				count++
+			}
+		}
+		if count != len(summaries) {
+			t.Errorf("expected %d summaries for our stream after re-write, got %d", len(summaries), count)
+		}
+	})
+
+	t.Run("DeleteUser removes their summaries", func(t *testing.T) {
+		if err := store.DeleteUser(ctx, channel, "alice"); err != nil {
+			t.Fatalf("DeleteUser: %v", err)
+		}
+		results, err := store.Search(ctx, channel, goQuery, 10)
+		if err != nil {
+			t.Fatalf("Search: %v", err)
+		}
+		for _, r := range results {
+			if r.StreamID == streamID && r.ConceptID == "sw:Go" {
+				t.Errorf("expected alice's Go summary to be gone after DeleteUser")
+			}
+		}
+	})
+}
