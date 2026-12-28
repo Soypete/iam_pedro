@@ -187,6 +187,45 @@ func TestSingleMessageResponse_truncatedTo500(t *testing.T) {
 	}
 }
 
+func TestSingleMessageResponse_truncatedMultibyte(t *testing.T) {
+	// 600 'é' runes (2 bytes each). Truncation is by rune, so the result is
+	// 500 runes (1000 bytes), never a split multibyte character, and the
+	// unconditional TrimSpace leaves no trailing space.
+	long := strings.Repeat("é", 600)
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: long}}}
+	client := newTestClient(t, backend)
+
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v", err)
+	}
+	if runes := len([]rune(got.Text)); runes != maxResponseChars {
+		t.Errorf("Text runes = %d, want %d", runes, maxResponseChars)
+	}
+	if len(got.Text) != maxResponseChars*2 {
+		t.Errorf("Text bytes = %d, want %d (2 bytes per 'é')", len(got.Text), maxResponseChars*2)
+	}
+	if strings.HasSuffix(got.Text, " ") {
+		t.Errorf("Text = %q, want no trailing space", got.Text)
+	}
+}
+
+func TestSingleMessageResponse_truncatedTrailingSpace(t *testing.T) {
+	// The 500th rune is a space; the unconditional TrimSpace removes it.
+	long := strings.Repeat("é", 499) + " " + strings.Repeat("a", 101)
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: long}}}
+	client := newTestClient(t, backend)
+
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v", err)
+	}
+	want := strings.Repeat("é", 499)
+	if got.Text != want {
+		t.Errorf("Text = %d runes, want %d ('é' x499, no trailing space)", len([]rune(got.Text)), 499)
+	}
+}
+
 func TestSingleMessageResponse_llmError(t *testing.T) {
 	before := expvarInt(t, metrics.FailedLLMGenCount)
 	backend := &scriptedBackend{err: errors.New("llm down")}

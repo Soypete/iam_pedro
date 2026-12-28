@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Soypete/twitch-llm-bot/ai"
@@ -79,9 +80,7 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 			UUID: messageID,
 		}, nil
 	}
-	if len(prompt) > maxResponseChars {
-		prompt = truncateChars(prompt, maxResponseChars)
-	}
+	prompt = strings.TrimSpace(truncateChars(prompt, maxResponseChars))
 
 	// Add the exchange to chat history
 	c.appendHistory(
