@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/haikeilabs/agentware/go/kei/evaluator"
 	"github.com/haikeilabs/agentware/go/llm"
 	"github.com/haikeilabs/agentware/go/middleware"
 	"github.com/haikeilabs/agentware/go/tools"
@@ -55,6 +56,48 @@ func (f *fakeTool) Execute(_ context.Context, args map[string]any) (*tools.Resul
 	}
 	return &tools.Result{Success: true, Output: "ok"}, nil
 }
+
+// KeiScope makes fakeTool a GovernedTool so the agent registers it with a
+// KeiToolRegistration and the Kei proxy evaluator lets it through the
+// trusted-registry check.
+func (f *fakeTool) KeiScope() tools.KeiScope {
+	return tools.KeiScope{Source: "web", OperationClass: "read", Service: "web"}
+}
+
+// ungovernedTool is a Tool without a KeiScope, so the agent registers it
+// without a KeiToolRegistration and the Kei proxy evaluator denies it as
+// tool_not_registered before kei-proxy is asked.
+type ungovernedTool struct {
+	name  string
+	calls int
+}
+
+func (u *ungovernedTool) Name() string        { return u.name }
+func (u *ungovernedTool) Description() string { return "ungoverned tool" }
+func (u *ungovernedTool) Execute(context.Context, map[string]any) (*tools.Result, error) {
+	u.calls++
+	return &tools.Result{Success: true, Output: "ok"}, nil
+}
+
+// stubKeiClient is an evaluator.Client that answers every authorize call
+// with a fixed response, for allow-path tests that must not touch a real
+// kei-proxy.
+type stubKeiClient struct {
+	response map[string]any
+	err      error
+	requests []evaluator.AuthorizeRequest
+}
+
+func (s *stubKeiClient) Authorize(_ context.Context, req evaluator.AuthorizeRequest) (map[string]any, error) {
+	s.requests = append(s.requests, req)
+	return s.response, s.err
+}
+
+// stubRegistrations answers the trusted-registry check for every tool,
+// standing in for a ToolRegistry in allow-path tests.
+type stubRegistrations struct{}
+
+func (stubRegistrations) RegisteredAction(string) (string, bool) { return "read", true }
 
 type fakeEvaluator struct {
 	decision middleware.Decision
@@ -204,6 +247,56 @@ func TestChat_toolCallAllowed(t *testing.T) {
 	}
 }
 
+func TestChat_keiAllowPath(t *testing.T) {
+	tool := &fakeTool{name: "web_search"}
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go 1.27"}}}},
+		{Content: "Go 1.27 shipped last month."},
+	}}
+	// Real Kei proxy evaluator over a stub client that allows: the tool
+	// must actually run, not just be fed a denial.
+	stub := &stubKeiClient{response: map[string]any{"decision": "allow", "policy_id": "stub-allow"}}
+	agent, err := New(Config{
+		Backend: backend,
+		Policy:  evaluator.NewKeiProxyEvaluator(stub, evaluator.WithToolRegistry(stubRegistrations{})),
+		Tools:   []tools.Tool{tool},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	got, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: what is new in go?",
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if got != "Go 1.27 shipped last month." {
+		t.Errorf("Chat() = %q", got)
+	}
+	if len(tool.calls) != 1 {
+		t.Fatalf("tool calls = %d, want 1 (allowed by kei)", len(tool.calls))
+	}
+	if len(stub.requests) != 1 {
+		t.Fatalf("authorize calls = %d, want 1", len(stub.requests))
+	}
+	req := stub.requests[0]
+	if req.Tool != "web_search" {
+		t.Errorf("authorize tool = %q, want web_search", req.Tool)
+	}
+	if req.Action != "read" {
+		t.Errorf("authorize action = %q, want read (from the trusted registration)", req.Action)
+	}
+	records := agent.AuditRecords(middleware.AuditFilter{})
+	if len(records) != 1 {
+		t.Fatalf("audit records = %d, want 1", len(records))
+	}
+	if records[0].Decision != string(middleware.ActionAllow) {
+		t.Errorf("audit decision = %q, want allow", records[0].Decision)
+	}
+}
+
 func TestChat_reasoningStripped(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "<thinking>let me think about this</thinking>\nhello there"},
@@ -327,6 +420,53 @@ func TestChat_keiUnreachable(t *testing.T) {
 	}
 	if records[0].Decision != string(middleware.ActionDeny) {
 		t.Errorf("audit decision = %q, want deny", records[0].Decision)
+	}
+	// The denial must be a proxy failure, not the trusted-registry check:
+	// the tool is registered, so the call reached the (missing) socket.
+	if !strings.Contains(records[0].Error, "proxy_unavailable") && !strings.Contains(records[0].Error, "proxy_error") {
+		t.Errorf("audit error = %q, want a proxy_unavailable/proxy_error reason", records[0].Error)
+	}
+}
+
+func TestChat_toolNotRegistered(t *testing.T) {
+	tool := &ungovernedTool{name: "web_search"}
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
+		{Content: "I could not look that up right now."},
+	}}
+	// Real Kei proxy evaluator: a tool without a KeiToolRegistration is
+	// denied as tool_not_registered before kei-proxy is ever asked.
+	agent, err := New(Config{
+		Backend:    backend,
+		SocketPath: "/nonexistent/kei-runtime.sock",
+		Tools:      []tools.Tool{tool},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	got, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: what is new in go?",
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v, want a reply even when the tool is not registered", err)
+	}
+	if got != "I could not look that up right now." {
+		t.Errorf("Chat() = %q", got)
+	}
+	if tool.calls != 0 {
+		t.Errorf("tool calls = %d, want 0 (not registered)", tool.calls)
+	}
+	records := agent.AuditRecords(middleware.AuditFilter{})
+	if len(records) != 1 {
+		t.Fatalf("audit records = %d, want 1", len(records))
+	}
+	if records[0].Decision != string(middleware.ActionDeny) {
+		t.Errorf("audit decision = %q, want deny", records[0].Decision)
+	}
+	if !strings.Contains(records[0].Error, "not in the trusted tool registry") {
+		t.Errorf("audit error = %q, want a tool_not_registered reason", records[0].Error)
 	}
 }
 
