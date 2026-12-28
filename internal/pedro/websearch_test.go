@@ -37,9 +37,6 @@ func TestWebSearchTool_definition(t *testing.T) {
 	if tool.Name() != "web_search" {
 		t.Errorf("Name() = %q, want web_search (OpenAI names allow no dots)", tool.Name())
 	}
-	if WebSearchKeiName != "web.search" {
-		t.Errorf("WebSearchKeiName = %q, want web.search", WebSearchKeiName)
-	}
 	if tool.Description() == "" {
 		t.Error("Description() is empty")
 	}

@@ -10,15 +10,10 @@ import (
 	"github.com/haikeilabs/agentware/go/tools"
 )
 
-// WebSearchToolName is the model-facing tool name for web search. OpenAI
-// function names allow [a-zA-Z0-9_-] only, so the dot in the Kei name
-// cannot be used here.
+// WebSearchToolName is the tool name for web search, used by both the
+// model and Kei (the evaluator sends the registry key). OpenAI function
+// names allow [a-zA-Z0-9_-] only, so no dots.
 const WebSearchToolName = "web_search"
-
-// WebSearchKeiName is the Kei-side name for the web search tool. It stays
-// separate from the model-facing name; the KeiToolRegistration built from
-// KeiScope maps the two.
-const WebSearchKeiName = "web.search"
 
 // DefaultWebSearchResultRunes caps how much search result text is fed back
 // to the model, per extracted field.
