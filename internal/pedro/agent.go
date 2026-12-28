@@ -20,10 +20,19 @@ import (
 	"github.com/haikeilabs/agentware/go/tools"
 )
 
-// ErrReasoningParse means the model output could not be parsed by the
-// reasoning adapter. Callers must not surface the raw output when this is
-// returned; they should send a short apology instead.
-var ErrReasoningParse = errors.New("pedro: could not parse model reasoning")
+// Chat's error set. Callers should send a short apology for
+// ErrReasoningParse, ErrIterationLimit, context.Canceled and
+// context.DeadlineExceeded (the turn ran out of time); anything else is
+// an infrastructure failure to log and alert on.
+var (
+	// ErrReasoningParse means the model output could not be parsed by the
+	// reasoning adapter. Callers must not surface the raw output when this
+	// is returned; they should send a short apology instead.
+	ErrReasoningParse = errors.New("pedro: could not parse model reasoning")
+	// ErrIterationLimit means the inference loop reached MaxIterations
+	// without a final answer.
+	ErrIterationLimit = errors.New("pedro: inference reached the iteration limit without a final answer")
+)
 
 // DefaultMaxIterations caps tool-call rounds per chat turn.
 const DefaultMaxIterations = 4
@@ -209,14 +218,19 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 		CallerCtx:    req.Caller,
 	})
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// The turn's context ended (canceled or timed out); wrap it
+			// so errors.Is(err, context.Canceled/DeadlineExceeded) works.
+			return "", fmt.Errorf("pedro: inference canceled: %w", ctxErr)
+		}
 		return "", fmt.Errorf("pedro: inference failed: %w", err)
 	}
 	switch result.TerminationReason {
 	case executor.TerminationComplete:
 	case executor.TerminationCanceled:
-		return "", errors.New("pedro: inference canceled")
+		return "", fmt.Errorf("pedro: inference canceled: %w", ctx.Err())
 	case executor.TerminationMaxIterations:
-		return "", errors.New("pedro: inference reached the iteration limit without a final answer")
+		return "", ErrIterationLimit
 	case executor.TerminationError:
 		return "", errors.New("pedro: inference terminated with an error")
 	default:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/haikeilabs/agentware/go/kei/evaluator"
 	"github.com/haikeilabs/agentware/go/llm"
@@ -496,10 +497,45 @@ func TestChat_iterationLimit(t *testing.T) {
 		SystemPrompt: "you are pedro",
 		UserMessage:  "viewer: hi",
 	})
-	if err == nil {
-		t.Fatal("Chat() error = nil, want iteration limit error")
+	if !errors.Is(err, ErrIterationLimit) {
+		t.Fatalf("Chat() error = %v, want ErrIterationLimit", err)
 	}
 	if len(tool.calls) != 2 {
 		t.Errorf("tool calls = %d, want 2 (capped by MaxIterations)", len(tool.calls))
 	}
 }
+
+func TestChat_turnTimeout(t *testing.T) {
+	// A backend that never returns: the per-turn timeout must end the turn
+	// with a context.DeadlineExceeded error.
+	backend := &blockingBackend{}
+	agent, err := New(Config{
+		Backend:     backend,
+		Policy:      allowEvaluator(),
+		Tools:       []tools.Tool{&fakeTool{name: "web_search"}},
+		TurnTimeout: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	_, err = agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Chat() error = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+// blockingBackend blocks until the context is done, so a turn only ends via
+// the agent's per-turn timeout.
+type blockingBackend struct{}
+
+func (b *blockingBackend) Complete(ctx context.Context, _ *llm.Request) (*llm.Response, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+func (b *blockingBackend) SupportsNativeToolCalling() bool { return true }
+func (b *blockingBackend) ModelName() string               { return "test-model" }
+func (b *blockingBackend) ContextWindowSize() int          { return 0 }

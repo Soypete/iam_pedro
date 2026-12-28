@@ -60,8 +60,11 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 		Caller:       caller,
 	})
 	if err != nil {
-		if errors.Is(err, pedro.ErrReasoningParse) {
-			c.logger.Warn("could not parse model reasoning, sending apology", "error", err.Error(), "messageID", messageID)
+		// A turn that fails in a way the viewer caused or that is merely
+		// slow gets a short apology, not silence.
+		if errors.Is(err, pedro.ErrReasoningParse) || errors.Is(err, pedro.ErrIterationLimit) ||
+			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			c.logger.Warn("chat turn failed, sending apology", "error", err.Error(), "messageID", messageID)
 			metrics.EmptyLLMResponseCount.Add(1)
 			return types.TwitchMessage{
 				Text: "sorry, that one got away from me soypet2ConfusedPedro",

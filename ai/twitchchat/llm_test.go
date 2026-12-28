@@ -130,6 +130,35 @@ func TestSingleMessageResponse_reasoningParseFailure(t *testing.T) {
 	}
 }
 
+func TestSingleMessageResponse_iterationLimitApology(t *testing.T) {
+	// The model keeps calling the tool and never answers: with Twitch's
+	// MaxIterations 2 the turn ends in ErrIterationLimit and the viewer
+	// gets a short apology, not silence.
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "web_search", Args: map[string]any{"query": "a"}}}},
+		{ToolCalls: []llm.ToolCall{{ID: "c2", Name: "web_search", Args: map[string]any{"query": "b"}}}},
+		{ToolCalls: []llm.ToolCall{{ID: "c3", Name: "web_search", Args: map[string]any{"query": "c"}}}},
+	}}
+	agent, err := pedro.New(pedro.Config{
+		Backend:       backend,
+		Policy:        allowPolicy{},
+		Tools:         []tools.Tool{stubTool{}},
+		MaxIterations: 2,
+	})
+	if err != nil {
+		t.Fatalf("pedro.New() error = %v", err)
+	}
+	client := &Client{agent: agent, modelName: "test-model", logger: logging.Default()}
+
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v, want a short apology", err)
+	}
+	if !strings.Contains(got.Text, "sorry") {
+		t.Errorf("Text = %q, want a short apology", got.Text)
+	}
+}
+
 func TestSingleMessageResponse_empty(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "   "}}}
 	client := newTestClient(t, backend)
