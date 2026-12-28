@@ -42,6 +42,11 @@ var (
 	// example a malformed tool call. The model caused it, so the viewer
 	// gets a short apology.
 	ErrModelOutput = errors.New("pedro: model output could not be executed")
+	// ErrBackendUnavailable means the model backend itself failed (the
+	// LLM endpoint is down, the request timed out, ...). It is an
+	// infrastructure failure, NOT a turn failure: callers log it at
+	// Error and count it as a failed generation.
+	ErrBackendUnavailable = errors.New("pedro: model backend unavailable")
 )
 
 // IsTurnFailure reports whether err is a chat-turn failure the viewer
@@ -189,6 +194,8 @@ func New(cfg Config) (*Agent, error) {
 		}
 		backend = b
 	}
+	// Tag backend errors so an outage stays an infrastructure failure.
+	backend = backendTagger{inner: backend}
 
 	registry := tools.NewToolRegistry()
 	for _, t := range cfg.Tools {
@@ -316,6 +323,9 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", turnError(ctx)
+		}
+		if errors.Is(err, ErrBackendUnavailable) {
+			return "", err
 		}
 		return "", fmt.Errorf("%w: %w", ErrModelOutput, err)
 	}

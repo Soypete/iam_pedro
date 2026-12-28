@@ -841,10 +841,12 @@ func (b *blockingBackend) SupportsNativeToolCalling() bool { return true }
 func (b *blockingBackend) ModelName() string               { return "test-model" }
 func (b *blockingBackend) ContextWindowSize() int          { return 0 }
 
-func TestChat_modelOutputFailureIsTurnFailure(t *testing.T) {
-	// A backend error (e.g. a malformed tool call) is the model's fault:
-	// it surfaces as ErrModelOutput and gets the apology, not an alert.
-	backend := &scriptedBackend{err: errors.New("malformed tool call")}
+func TestChat_backendErrorIsNotTurnFailure(t *testing.T) {
+	// A backend error (the LLM endpoint is down) is an infrastructure
+	// failure: it surfaces as ErrBackendUnavailable, NOT as a turn
+	// failure, so callers log it at Error and count it as a failed
+	// generation.
+	backend := &scriptedBackend{err: errors.New("llm down")}
 	agent, _ := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	_, err := agent.Chat(context.Background(), ChatRequest{
@@ -854,11 +856,11 @@ func TestChat_modelOutputFailureIsTurnFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("Chat() error = nil, want error")
 	}
-	if !errors.Is(err, ErrModelOutput) {
-		t.Errorf("Chat() error = %v, want ErrModelOutput", err)
+	if !errors.Is(err, ErrBackendUnavailable) {
+		t.Errorf("Chat() error = %v, want ErrBackendUnavailable", err)
 	}
-	if !IsTurnFailure(err) {
-		t.Errorf("IsTurnFailure(%v) = false, want true (the viewer gets an apology)", err)
+	if IsTurnFailure(err) {
+		t.Errorf("IsTurnFailure(%v) = true, want false (infrastructure failure, not an apology)", err)
 	}
 }
 
