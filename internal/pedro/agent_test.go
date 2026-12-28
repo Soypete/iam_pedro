@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/haikeilabs/agentware/go/kei/evaluator"
+	"github.com/haikeilabs/agentware/go/kei/runtimesocket"
 	"github.com/haikeilabs/agentware/go/llm"
 	"github.com/haikeilabs/agentware/go/middleware"
 	"github.com/haikeilabs/agentware/go/tools"
@@ -424,6 +425,39 @@ func TestChat_subjectDefaultsToPrincipal(t *testing.T) {
 	}
 	if got := stub.requests[0].UserID; got != "pedro-sp" {
 		t.Errorf("authorize user = %q, want pedro-sp (the service principal)", got)
+	}
+}
+
+func TestNew_subjectFromPrincipalEnv(t *testing.T) {
+	// No Config.ServicePrincipal: the agent resolves the principal from
+	// the environment and uses it as the subject.
+	t.Setenv(runtimesocket.ServicePrincipalNameEnv, "pedro-env-sp")
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
+		{Content: "ok"},
+	}}
+	stub := &stubKeiClient{response: map[string]any{"decision": "allow"}}
+	agent, err := New(Config{
+		Backend: backend,
+		Policy:  evaluator.NewKeiProxyEvaluator(stub, evaluator.WithToolRegistry(stubRegistrations{})),
+		Tools:   []tools.Tool{&fakeTool{name: "web_search"}},
+		Auditor: middleware.NewInMemoryAuditor(),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	if _, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	}); err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if len(stub.requests) != 1 {
+		t.Fatalf("authorize calls = %d, want 1", len(stub.requests))
+	}
+	if got := stub.requests[0].UserID; got != "pedro-env-sp" {
+		t.Errorf("authorize user = %q, want pedro-env-sp (from the environment)", got)
 	}
 }
 

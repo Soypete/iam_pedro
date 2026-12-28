@@ -42,19 +42,18 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 		logger.Info("appended /v1 to LLM path", "fullPath", llmPath)
 	}
 
-	// Kei configuration is read from the environment by the agent:
-	// KEI_RUNTIME_SOCKET_PATH selects the kei-proxy runtime socket, and a
-	// service principal (KEI_SERVICE_PRINCIPAL_NAME) requires that socket
-	// to be set, or agent creation fails. Without a socket, the deprecated
-	// kei-proxy subprocess is used. When kei-proxy is unreachable at
-	// request time, tool calls are denied and Pedro still answers chat.
+	// Kei configuration: the agent resolves Pedro's service principal from
+	// KEI_SERVICE_PRINCIPAL_NAME and uses it for both the kei-proxy socket
+	// session (KEI_RUNTIME_SOCKET_PATH, which a service principal
+	// requires) and the default policy/audit subject. Without a socket the
+	// deprecated kei-proxy subprocess is used; when kei-proxy is
+	// unreachable at request time, tool calls are denied and Pedro still
+	// answers chat. The viewer is never the caller.
 	agent, err := pedro.New(pedro.Config{
 		ModelEndpoint: llmPath,
 		ModelName:     modelName,
 		Tools:         []tools.Tool{pedro.NewWebSearchTool(pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()))},
-		// Pedro's Kei subject is his service principal (from the
-		// environment) when configured; the viewer is never the caller.
-		Source: "twitch",
+		Source:        "twitch",
 		// Twitch chat answers must stay fast: one tool round (a web
 		// search) plus the final reply, then stop.
 		MaxIterations: 2,

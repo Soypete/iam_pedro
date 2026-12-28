@@ -54,11 +54,13 @@ type Config struct {
 	SocketPath string
 	// ServicePrincipal is the name of the Kei service principal Pedro runs
 	// as. Empty means the KEI_SERVICE_PRINCIPAL_NAME environment variable.
-	// A service principal requires a socket.
+	// The resolved name is used once, for both the kei-proxy socket
+	// session and the default Subject. A service principal requires a
+	// socket.
 	ServicePrincipal string
-	// Subject is Pedro's Kei identity for policy and audit (typically the
-	// service principal name). Empty means the service principal name when
-	// one is configured, else "pedro".
+	// Subject is Pedro's Kei identity for policy and audit. Empty means
+	// the resolved service principal name, else "pedro". Never set it to a
+	// chat viewer's name: the viewer is metadata, not the caller.
 	Subject string
 	// Source is the harness source recorded on audit records.
 	// Defaults to "twitch".
@@ -122,10 +124,17 @@ func New(cfg Config) (*Agent, error) {
 	if turnTimeout <= 0 {
 		turnTimeout = DefaultTurnTimeout
 	}
+	// Resolve the service principal once: Config first, then the
+	// environment. It is the identity for the kei-proxy socket session and
+	// the default subject; it never looks like a Twitch user.
+	servicePrincipal := cfg.ServicePrincipal
+	if servicePrincipal == "" {
+		servicePrincipal = os.Getenv(runtimesocket.ServicePrincipalNameEnv)
+	}
 	subject := cfg.Subject
 	if subject == "" {
-		if cfg.ServicePrincipal != "" {
-			subject = cfg.ServicePrincipal
+		if servicePrincipal != "" {
+			subject = servicePrincipal
 		} else {
 			subject = "pedro"
 		}
@@ -176,8 +185,8 @@ func New(cfg Config) (*Agent, error) {
 		policy = cfg.Policy
 	} else {
 		var principal *runtimesocket.ServicePrincipalIdentity
-		if cfg.ServicePrincipal != "" {
-			principal = &runtimesocket.ServicePrincipalIdentity{Name: cfg.ServicePrincipal}
+		if servicePrincipal != "" {
+			principal = &runtimesocket.ServicePrincipalIdentity{Name: servicePrincipal}
 		}
 		authClient, err := runtimesocket.SelectAuthorizationClient(source, runtimesocket.SelectOptions{
 			SocketPath:       cfg.SocketPath,
