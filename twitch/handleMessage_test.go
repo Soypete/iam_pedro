@@ -291,6 +291,40 @@ func TestHandleChat_dropsWhenQueueFull(t *testing.T) {
 	}
 }
 
+func TestHandleChatTurns_stopsOnCancelWithoutRunningQueuedTurn(t *testing.T) {
+	fakeDB := &fakeChatResponseWriter{}
+	fakeLLM := &fakeChatter{}
+	irc := &IRC{
+		db:         fakeDB,
+		llm:        fakeLLM,
+		modelName:  "test",
+		logger:     logging.Default(),
+		chatTurnCh: make(chan types.TwitchMessage, 8),
+		Client:     v2.NewClient("test", "oauth:test"),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		irc.handleChatTurns(ctx)
+		close(done)
+	}()
+	// A message in the queue plus a canceled context: whichever side of
+	// the select the worker takes, the turn must not run.
+	irc.chatTurnCh <- types.TwitchMessage{Username: "viewer", Text: "pedro"}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("chat turn worker did not stop after ctx cancel")
+	}
+	if got := atomic.LoadInt64(&fakeLLM.calls); got != 0 {
+		t.Errorf("LLM calls = %d, want 0 (no turn runs after shutdown)", got)
+	}
+	if got := atomic.LoadInt64(&fakeDB.insertMessageCalls); got != 0 {
+		t.Errorf("insertMessage calls = %d, want 0", got)
+	}
+}
+
 // gatedChatter blocks the first turn until release and records how many
 // turns ever ran concurrently. A second concurrent turn (which would mean a
 // second worker) is not gated and completes immediately.

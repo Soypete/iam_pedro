@@ -116,7 +116,7 @@ func TestSingleMessageResponse_reasoningStripped(t *testing.T) {
 }
 
 func TestSingleMessageResponse_reasoningParseFailure(t *testing.T) {
-	before := expvarInt(t, metrics.EmptyLLMResponseCount)
+	before := expvarInt(t, metrics.TwitchChatTurnFailureCount)
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "<thinking>never closed"}}}
 	client := newTestClient(t, backend)
 
@@ -127,8 +127,48 @@ func TestSingleMessageResponse_reasoningParseFailure(t *testing.T) {
 	if !strings.Contains(got.Text, "sorry") {
 		t.Errorf("Text = %q, want a short apology", got.Text)
 	}
-	if got := expvarInt(t, metrics.EmptyLLMResponseCount); got != before+1 {
-		t.Errorf("EmptyLLMResponseCount = %d, want %d", got, before+1)
+	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != before+1 {
+		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, before+1)
+	}
+}
+
+func TestSingleMessageResponse_emptyResponseApologyCounted(t *testing.T) {
+	before := expvarInt(t, metrics.TwitchChatTurnFailureCount)
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: "   "}}}
+	client := newTestClient(t, backend)
+
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v", err)
+	}
+	want := "sorry, I cannot respond to @viewer. Please try again"
+	if got.Text != want {
+		t.Errorf("Text = %q, want %q", got.Text, want)
+	}
+	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != before+1 {
+		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, before+1)
+	}
+}
+
+func TestSingleMessageResponse_shutdownCancelIsNotAFailure(t *testing.T) {
+	beforeFailed := expvarInt(t, metrics.FailedLLMGenCount)
+	beforeTurnFail := expvarInt(t, metrics.TwitchChatTurnFailureCount)
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: "hello"}}}
+	client := newTestClient(t, backend)
+
+	// An already-canceled context is a shutdown, not a failed turn: no
+	// apology, no failure counters.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := client.SingleMessageResponse(ctx, types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("SingleMessageResponse() error = %v, want context.Canceled", err)
+	}
+	if got := expvarInt(t, metrics.FailedLLMGenCount); got != beforeFailed {
+		t.Errorf("FailedLLMGenCount = %d, want %d (a shutdown is not a failure)", got, beforeFailed)
+	}
+	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != beforeTurnFail {
+		t.Errorf("TwitchChatTurnFailureCount = %d, want %d (no apology on shutdown)", got, beforeTurnFail)
 	}
 }
 

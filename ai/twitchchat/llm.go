@@ -2,6 +2,7 @@ package twitchchat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -64,12 +65,17 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 		Viewer:       msg.Username,
 	})
 	if err != nil {
+		// A shutdown cancel is a normal stop, not a failure: log it
+		// quietly and count nothing.
+		if errors.Is(err, context.Canceled) {
+			c.logger.Info("chat turn canceled during shutdown", "messageID", messageID)
+			return types.TwitchMessage{}, err
+		}
 		// A turn that fails in a way the viewer caused or that is merely
-		// slow gets a short apology, not silence. A shutdown cancel is not
-		// a turn failure: the bot is going down, so no apology is posted.
+		// slow gets a short apology, not silence.
 		if pedro.IsTurnFailure(err) {
 			c.logger.Warn("chat turn failed, sending apology", "error", err.Error(), "messageID", messageID)
-			metrics.EmptyLLMResponseCount.Add(1)
+			metrics.TwitchChatTurnFailureCount.Add(1)
 			return types.TwitchMessage{
 				Text: "sorry, that one got away from me soypet2ConfusedPedro",
 				UUID: messageID,
@@ -83,7 +89,7 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 	prompt := ai.CleanResponse(text)
 	if prompt == "" {
 		c.logger.Warn("empty response from LLM", "messageID", messageID)
-		metrics.EmptyLLMResponseCount.Add(1)
+		metrics.TwitchChatTurnFailureCount.Add(1)
 		// We are trying to tag the user to get them to try again with a better prompt.
 		return types.TwitchMessage{
 			Text: fmt.Sprintf("sorry, I cannot respond to @%s. Please try again", msg.Username),

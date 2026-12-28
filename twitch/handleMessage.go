@@ -2,6 +2,7 @@ package twitchirc
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -90,6 +91,12 @@ func (irc *IRC) handleChatTurns(ctx context.Context) {
 			irc.logger.Info("shutting down chat turn worker")
 			return
 		case chat := <-irc.chatTurnCh:
+			// The context may have been canceled while the message sat in
+			// the queue; a shutdown is not a turn to run.
+			if err := ctx.Err(); err != nil {
+				irc.logger.Info("shutting down chat turn worker", "reason", err)
+				return
+			}
 			irc.runChatTurn(ctx, chat)
 		}
 	}
@@ -107,6 +114,11 @@ func (irc *IRC) runChatTurn(ctx context.Context, chat types.TwitchMessage) {
 	irc.logger.Debug("message inserted into types", "messageID", messageID)
 	resp, err := irc.llm.SingleMessageResponse(ctx, chat, messageID)
 	if err != nil {
+		// A shutdown cancel is a normal stop, not a failure.
+		if errors.Is(err, context.Canceled) {
+			irc.logger.Info("chat turn canceled during shutdown", "messageID", messageID)
+			return
+		}
 		irc.logger.Error("failed to get response from LLM", "error", err.Error(), "messageID", messageID)
 		return
 	}

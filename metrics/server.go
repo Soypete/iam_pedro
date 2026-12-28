@@ -20,6 +20,7 @@ var (
 	TwitchMessageRecievedCount = expvar.NewInt("twitch_message_recieved_count")
 	TwitchMessageSentCount     = expvar.NewInt("twitch_message_sent_count")
 	TwitchChatTurnDroppedCount = expvar.NewInt("twitch_chat_turn_dropped_count")
+	TwitchChatTurnFailureCount = expvar.NewInt("twitch_chat_turn_failure_count")
 	WebSearchSuccessCount      = expvar.NewInt("web_search_success_count")
 	WebSearchFailCount         = expvar.NewInt("web_search_fail_count")
 	FAQCheckCount              = expvar.NewInt("faq_check_count")
@@ -80,6 +81,7 @@ func SetupServer() *Server {
 	TwitchMessageRecievedCount.Set(0)
 	TwitchMessageSentCount.Set(0)
 	TwitchChatTurnDroppedCount.Set(0)
+	TwitchChatTurnFailureCount.Set(0)
 	WebSearchSuccessCount.Set(0)
 	WebSearchFailCount.Set(0)
 	ModActionTotal.Set(0)
@@ -102,6 +104,7 @@ func SetupServer() *Server {
 				"twitch_message_recieved_count":  prometheus.NewDesc("twitch_message_recieved_count", "number of times twitch recieved a message", nil, nil),
 				"twitch_message_sent_count":      prometheus.NewDesc("twitch_message_sent_count", "number of times twitch sent a message", nil, nil),
 				"twitch_chat_turn_dropped_count": prometheus.NewDesc("twitch_chat_turn_dropped_count", "number of chat turns dropped because the turn queue was full", nil, nil),
+				"twitch_chat_turn_failure_count": prometheus.NewDesc("twitch_chat_turn_failure_count", "number of chat turns that ended in an apology to the viewer", nil, nil),
 				"empty_llm_response_count":       prometheus.NewDesc("empty_llm_response_count", "number of times llm responded with and empty string ", nil, nil),
 				"successful_llm_gen_count":       prometheus.NewDesc("successful_llm_gen_count", "number of times llm generated a valid response", nil, nil),
 				"failed_llm_gen_count":           prometheus.NewDesc("failed_llm_gen_count", "number of times errors occured in llm generation", nil, nil),
