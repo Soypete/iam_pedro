@@ -250,6 +250,86 @@ func TestChat_backendError(t *testing.T) {
 	}
 }
 
+func TestChat_toolDenied(t *testing.T) {
+	tool := &fakeTool{name: "web.search"}
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web.search", Args: map[string]any{"query": "go"}}}},
+		{Content: "I could not look that up right now."},
+	}}
+	denier := &fakeEvaluator{decision: middleware.Decision{Action: middleware.ActionDeny, Reason: "no permit"}}
+	agent := newTestAgent(t, backend, denier, tool)
+
+	got, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: what is new in go?",
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v, want a reply even when the tool is denied", err)
+	}
+	if got != "I could not look that up right now." {
+		t.Errorf("Chat() = %q", got)
+	}
+	if len(tool.calls) != 0 {
+		t.Errorf("tool calls = %d, want 0 (denied)", len(tool.calls))
+	}
+	// The denial must be fed back to the model as a tool result.
+	toolMsgs := backend.requests[1].Messages
+	last := toolMsgs[len(toolMsgs)-1]
+	if last.Role != llm.RoleTool || !strings.Contains(last.Content, "denied") {
+		t.Errorf("tool result fed back = %+v, want a denial", last)
+	}
+	// The denial must be audited.
+	records := agent.AuditRecords(middleware.AuditFilter{})
+	if len(records) != 1 {
+		t.Fatalf("audit records = %d, want 1", len(records))
+	}
+	if records[0].Decision != string(middleware.ActionDeny) {
+		t.Errorf("audit decision = %q, want deny", records[0].Decision)
+	}
+	if records[0].ToolName != "web.search" {
+		t.Errorf("audit tool = %q, want web.search", records[0].ToolName)
+	}
+}
+
+func TestChat_keiUnreachable(t *testing.T) {
+	tool := &fakeTool{name: "web.search"}
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web.search", Args: map[string]any{"query": "go"}}}},
+		{Content: "Sorry, I cannot check that right now."},
+	}}
+	// Real Kei proxy evaluator pointed at a socket that does not exist:
+	// every authorize call fails closed.
+	agent, err := New(Config{
+		Backend:    backend,
+		SocketPath: "/nonexistent/kei-runtime.sock",
+		Tools:      []tools.Tool{tool},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	got, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: what is new in go?",
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v, want a reply even when kei-proxy is unreachable", err)
+	}
+	if got != "Sorry, I cannot check that right now." {
+		t.Errorf("Chat() = %q", got)
+	}
+	if len(tool.calls) != 0 {
+		t.Errorf("tool calls = %d, want 0 (kei unreachable)", len(tool.calls))
+	}
+	records := agent.AuditRecords(middleware.AuditFilter{})
+	if len(records) != 1 {
+		t.Fatalf("audit records = %d, want 1", len(records))
+	}
+	if records[0].Decision != string(middleware.ActionDeny) {
+		t.Errorf("audit decision = %q, want deny", records[0].Decision)
+	}
+}
+
 func TestChat_iterationLimit(t *testing.T) {
 	tool := &fakeTool{name: "web.search"}
 	backend := &scriptedBackend{responses: []*llm.Response{
