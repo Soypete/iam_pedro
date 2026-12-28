@@ -24,7 +24,9 @@ import (
 
 // Chat's error set. Callers should send a short apology for the failures
 // IsTurnFailure reports (the viewer caused them or the turn was merely
-// slow); anything else is an infrastructure failure to log and alert on.
+// slow). ErrBackendUnavailable is NOT a turn failure: it is an
+// infrastructure failure to log at Error and count as a failed generation
+// (callers may still apologize to the viewer).
 var (
 	// ErrReasoningParse means the model output could not be parsed by the
 	// reasoning adapter. Callers must not surface the raw output when this
@@ -40,7 +42,8 @@ var (
 	ErrTurnTimeout = errors.New("pedro: turn timed out")
 	// ErrModelOutput means the model's output could not be executed, for
 	// example a malformed tool call. The model caused it, so the viewer
-	// gets a short apology.
+	// gets a short apology. Backend failures are NOT wrapped this way;
+	// they come back as ErrBackendUnavailable.
 	ErrModelOutput = errors.New("pedro: model output could not be executed")
 	// ErrBackendUnavailable means the model backend itself failed (the
 	// LLM endpoint is down, the request timed out, ...). It is an

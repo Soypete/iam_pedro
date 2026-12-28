@@ -57,7 +57,7 @@ func (stubTool) Execute(context.Context, map[string]any) (*tools.Result, error) 
 	return &tools.Result{Success: true, Output: "ok"}, nil
 }
 
-func newTestClient(t *testing.T, backend *scriptedBackend) *Client {
+func newTestClient(t *testing.T, backend llm.Backend) *Client {
 	t.Helper()
 	agent, err := pedro.New(pedro.Config{
 		Backend:   backend,
@@ -268,11 +268,11 @@ func TestSingleMessageResponse_truncatedTrailingSpace(t *testing.T) {
 	}
 }
 
-func TestSingleMessageResponse_modelOutputFailureApology(t *testing.T) {
-	// A backend error (e.g. a malformed tool call) is ErrModelOutput: the
-	// viewer gets a short apology, counted as a turn failure, not as a
-	// failed LLM generation.
-	before := expvarInt(t, metrics.TwitchChatTurnFailureCount)
+func TestSingleMessageResponse_backendUnavailableApology(t *testing.T) {
+	// A backend outage is an infrastructure failure: it is counted as a
+	// failed LLM generation, but the viewer still gets a short apology.
+	beforeFail := expvarInt(t, metrics.FailedLLMGenCount)
+	beforeTurn := expvarInt(t, metrics.TwitchChatTurnFailureCount)
 	backend := &scriptedBackend{err: errors.New("llm down")}
 	client := newTestClient(t, backend)
 
@@ -283,8 +283,45 @@ func TestSingleMessageResponse_modelOutputFailureApology(t *testing.T) {
 	if !strings.Contains(got.Text, "sorry") {
 		t.Errorf("Text = %q, want a short apology", got.Text)
 	}
-	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != before+1 {
-		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, before+1)
+	if got := expvarInt(t, metrics.FailedLLMGenCount); got != beforeFail+1 {
+		t.Errorf("FailedLLMGenCount = %d, want %d", got, beforeFail+1)
+	}
+	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != beforeTurn+1 {
+		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, beforeTurn+1)
+	}
+}
+
+// legacyBackend is a backend without native tool calling, so content the
+// formatter cannot parse is an error, not a final answer.
+type legacyBackend struct {
+	*scriptedBackend
+}
+
+func (legacyBackend) SupportsNativeToolCalling() bool { return false }
+
+func TestSingleMessageResponse_malformedToolCallApology(t *testing.T) {
+	// A malformed tool call is the model's fault (ErrModelOutput): the
+	// viewer gets a short apology, counted as a turn failure, not as a
+	// failed LLM generation.
+	beforeFail := expvarInt(t, metrics.FailedLLMGenCount)
+	beforeTurn := expvarInt(t, metrics.TwitchChatTurnFailureCount)
+	backend := &legacyBackend{&scriptedBackend{responses: []*llm.Response{{
+		Content: `[{"id":"1","name":"web_search","arguments":{not json`,
+	}}}}
+	client := newTestClient(t, backend)
+
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v, want a short apology", err)
+	}
+	if !strings.Contains(got.Text, "sorry") {
+		t.Errorf("Text = %q, want a short apology", got.Text)
+	}
+	if got := expvarInt(t, metrics.FailedLLMGenCount); got != beforeFail {
+		t.Errorf("FailedLLMGenCount = %d, want %d (unchanged)", got, beforeFail)
+	}
+	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != beforeTurn+1 {
+		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, beforeTurn+1)
 	}
 }
 

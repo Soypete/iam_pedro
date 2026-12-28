@@ -71,6 +71,18 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 			c.logger.Info("chat turn canceled during shutdown", "messageID", messageID)
 			return types.TwitchMessage{}, err
 		}
+		// A backend outage is an infrastructure failure (log at Error,
+		// count it as a failed generation), but the viewer still gets an
+		// apology instead of silence.
+		if errors.Is(err, pedro.ErrBackendUnavailable) {
+			c.logger.Error("model backend unavailable, sending apology", "error", err.Error(), "messageID", messageID)
+			metrics.FailedLLMGenCount.Add(1)
+			metrics.TwitchChatTurnFailureCount.Add(1)
+			return types.TwitchMessage{
+				Text: "sorry, that one got away from me soypet2ConfusedPedro",
+				UUID: messageID,
+			}, nil
+		}
 		// A turn that fails in a way the viewer caused or that is merely
 		// slow gets a short apology, not silence.
 		if pedro.IsTurnFailure(err) {
