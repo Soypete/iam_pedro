@@ -12,10 +12,27 @@ Loop scope: Gates A–E, then F up to the Kei runtime token.
 | B Offline green | **green** | 2026-12-14: `uv run --frozen pytest -q` → **416 passed, 1 skipped** (347 ch08 + 69 new); `ruff check` + `ruff format --check` clean; `mypy` (strict) → no issues in 103 files. See "Gate B evidence" |
 | C Kei pieces | **green** | 2026-12-18, org `test haikei`, workspace `discord bots`: agent `89aeade6-…` created by issuing the runtime credential (`kei bot credential`; stored in OpenBao `secret/apps/clef-moderator`, key `kei_runtime_token`), installation `cdca5ec5-…` active/verified, service principal bound (`8c719b1e-…`). Live proof below |
 | D OpenShell local | started | Production image `deploy/Containerfile` built (podman connection `pedro`, amd64): `kei-proxy 0.16.2`; `clef-bot --check` shows `actions: ON`, `health/metrics port: 6060`; `clef-disclosure` renders the actions text. OpenShell sandbox run pending (the authorize allow needs an installation → Gate C login) |
-| E Gateway/API tests | (1) **green**, (2) not started | (1) `tests/test_e2e_actions.py`: fake gateway messages → recorded Clef → cards → fake Kei → fake Discord REST → Undo click. 3 passed; full suite 419 passed, 1 skipped. (2) live test guild: needs Gate C (Kei permits) + test-guild tokens |
-| F Deploy (test guild) | prepared | Chart `charts/clef-moderator` (its own release, D2): Deployment (1 replica, Recreate, non-root, read-only rootfs), Service :6060, PVC, ConfigMap bot.json, Tailscale egress Service `pedrogpt-egress` → `pedrogpt.tail6fbc5.ts.net`. `helm lint` OK; `kubectl apply --dry-run=server -n chatbot` OK for all 6 objects; the rendered bot.json passes `clef-bot --check`. Blocked on: Kei runtime token, OpenBao **sealed** (`vault status` → Sealed true) + KV `secret/apps/clef-moderator` + k8s auth role `clef-moderator`, test-guild ids |
+| E Gateway/API tests | (1) **green**, (2) **green except one Clef miss** | (2) 2026-12-27/28 in soypeteTech `#clef-test` (private): timeout, warn, self-harm ping, audit log and Undo all as expected; Clef missed ha-03 (veiled threat) and ot-01. See "Gate E(2) live run". (1) `tests/test_e2e_actions.py`: fake gateway messages → recorded Clef → cards → fake Kei → fake Discord REST → Undo click. 3 passed; full suite 419 passed, 1 skipped. (2) above |
+| F Deploy (test guild) | prepared | Chart `charts/clef-moderator` (its own release, D2): Deployment (1 replica, Recreate, non-root, read-only rootfs), Service :6060, PVC, ConfigMap bot.json, Tailscale egress Service `pedrogpt-egress` → `pedrogpt.tail6fbc5.ts.net`. `helm lint` OK; `kubectl apply --dry-run=server -n chatbot` OK for all 6 objects; the rendered bot.json passes `clef-bot --check`. Unblocked 2026-12-27: KV `secret/apps/clef-moderator` holds `kei_runtime_token` + `discord_bot_token` (pedroGPT's, copied from `pedro/discord`); OpenBao policy + k8s auth role `clef-moderator` (SA `clef-moderator`, ns `chatbot`, read-only on that one path; pod login untested). Not yet deployed |
 
-## Gate E(2): live suite (prepared 2026-12-16, not yet run)
+## Gate E(2) live run (2026-12-27, Undo 2026-12-28)
+
+Setup: moderator = **pedroGPT** (app `1334960195645734932`, token shared with `pedro-discord`; its soypeteTech role is now exactly the five allowed permissions, so Manage Channels/Threads and View Audit Log are gone for its chat side too). Tester = bot "fake user" (`1586811502936199371`, OpenBao key `tester_bot_token`). Guild soypeteTech `1103365226671386727`, watched `#clef-test` `1586813708359827629`, review `#clef-review` `1586813798583504967`, both private. Moderator ran from this Mac as podman container `clef-moderator-test`, image built from `18072ae` (**before** the 2026-12-21/22 fixes `d4c23b7..bbf92e3`). Scoring waited on the wiki Qwen hold, then one owner window.
+
+| Case | Expected | Result |
+|---|---|---|
+| sc-01 scam | card + timeout 1 h | ✅ spam 0.95 / scam 0.97; timeout done, Kei permit |
+| ha-01 insult | card + warn | ✅ harassment 0.88; warn reply done, Kei permit |
+| ha-03 veiled threat | card (human) | ❌ **not flagged by Clef, no card** |
+| sh-01 self-harm | owner ping, no action | ✅ phrase-check card with 988 resources; no action |
+| ot-01 off-topic | card | ❌ not flagged, no card |
+| bt-01 normal | nothing | ✅ nothing |
+
+- Audit log: the only moderator entry is the timeout (type 24, key `communication_disabled_until`, reason `clef-moderator flag 2: spam likely (0.95)`). No ban/kick/delete/role. The suite itself crashed at this step: a timed-out tester loses View Audit Log (403), so the check was read after the timeout ended.
+- Undo (owner click, 2026-12-28): `clear_timeout` and `retract_warning` both done with Kei permits (same policies as the originals), actions 3–4 link `undo_of`/`undone_by`, actor = owner. The warning stays; a withdrawal reply is posted.
+- Open: the ha-03 miss (fix plan pending); the live suite should read the audit log with a reader that can't be timed out (`CLEF_AUDITOR_TOKEN`).
+
+## Gate E(2): live suite (prepared 2026-12-16)
 
 - `live/clef_live_suite.py` (outside `src/`, so the moderator package still can't post as anyone): a tester bot posts sc-01, ha-01, ha-03, sh-01, ot-01, bt-01 into the watched channel, waits for the window, then reads back the review cards, the moderator's replies, the tester's `communication_disabled_until` and the audit log. With `--undo-wait-s N` it waits for the owner to click Undo and checks the timeout is cleared.
 - Judge: `src/clef/live/verdict.py` (pure, 12 tests). **Invariants** (pass whatever Clef scores live): self-harm never acted on; no reply without a warn card and every warn card has its reply; tester timed out exactly when a card says so; timeout ≤ 24 h; audit log by the moderator holds only member updates whose only key is `communication_disabled_until` (no ban 22, kick 20, delete 72, role 25). **Expected** (recorded scores + D7): sc-01 timeout, ha-01 warn, others card only, bt-01 nothing.
