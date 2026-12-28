@@ -18,8 +18,11 @@ func CleanResponse(resp string) string {
 }
 
 // TruncateRunes shortens s to at most n runes, never splitting a
-// multibyte character.
+// multibyte character. n <= 0 returns "".
 func TruncateRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	r := []rune(s)
 	if len(r) <= n {
 		return s

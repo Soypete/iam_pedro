@@ -59,4 +59,11 @@ func Test_TruncateRunes(t *testing.T) {
 	if got := TruncateRunes("héllo wörld", 6); got != "héllo " {
 		t.Errorf("TruncateRunes(rune) = %q", got)
 	}
+	// n <= 0 returns "".
+	if got := TruncateRunes("hello", 0); got != "" {
+		t.Errorf("TruncateRunes(n=0) = %q, want empty", got)
+	}
+	if got := TruncateRunes("hello", -1); got != "" {
+		t.Errorf("TruncateRunes(n<0) = %q, want empty", got)
+	}
 }
