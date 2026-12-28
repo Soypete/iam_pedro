@@ -2,150 +2,203 @@ package twitchchat
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"strings"
 	"testing"
 
+	"github.com/Soypete/twitch-llm-bot/internal/pedro"
 	"github.com/Soypete/twitch-llm-bot/logging"
+	"github.com/Soypete/twitch-llm-bot/metrics"
+	"github.com/Soypete/twitch-llm-bot/types"
 	"github.com/google/uuid"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/haikeilabs/agentware/go/llm"
+	"github.com/haikeilabs/agentware/go/middleware"
+	"github.com/haikeilabs/agentware/go/tools"
 )
 
-type mockLLM struct{}
-
-func (m *mockLLM) GenerateContent(ctx context.Context, messages []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
-	return &llms.ContentResponse{
-		Choices: []*llms.ContentChoice{
-			{
-				Content: "Hello World",
-			},
-		},
-	}, nil
+type scriptedBackend struct {
+	responses []*llm.Response
+	err       error
+	requests  []*llm.Request
 }
 
-func (m *mockLLM) Call(ctx context.Context, prompt string, opts ...llms.CallOption) (string, error) {
-	return "", nil
+func (b *scriptedBackend) Complete(_ context.Context, req *llm.Request) (*llm.Response, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	snapshot := *req
+	snapshot.Messages = append([]llm.Message(nil), req.Messages...)
+	b.requests = append(b.requests, &snapshot)
+	if len(b.responses) == 0 {
+		return nil, errors.New("scriptedBackend: no more scripted responses")
+	}
+	resp := b.responses[0]
+	b.responses = b.responses[1:]
+	return resp, nil
 }
 
-func TestClient_callLLM(t *testing.T) {
-	type args struct {
-		ctx       context.Context
-		injection []string
+func (b *scriptedBackend) SupportsNativeToolCalling() bool { return true }
+func (b *scriptedBackend) ModelName() string               { return "test-model" }
+func (b *scriptedBackend) ContextWindowSize() int          { return 0 }
+
+type allowPolicy struct{}
+
+func (allowPolicy) Evaluate(string, map[string]any, middleware.CallerContext) middleware.Decision {
+	return middleware.Decision{Action: middleware.ActionAllow, Rule: "test-allow"}
+}
+
+type stubTool struct{}
+
+func (stubTool) Name() string        { return "web.search" }
+func (stubTool) Description() string { return "stub tool" }
+func (stubTool) Execute(context.Context, map[string]any) (*tools.Result, error) {
+	return &tools.Result{Success: true, Output: "ok"}, nil
+}
+
+func newTestClient(t *testing.T, backend *scriptedBackend) *Client {
+	t.Helper()
+	agent, err := pedro.New(pedro.Config{
+		Backend: backend,
+		Policy:  allowPolicy{},
+		Tools:   []tools.Tool{stubTool{}},
+	})
+	if err != nil {
+		t.Fatalf("pedro.New() error = %v", err)
 	}
-	tests := []struct {
-		name    string
-		c       Client
-		args    args
-		wantErr bool
-	}{
-		{
-			name: "make prompt",
-			c: Client{
-				llm:    &mockLLM{},
-				logger: logging.Default(),
-			},
-			args: args{
-				ctx:       context.Background(),
-				injection: []string{"Hello", "World"},
-			},
-			wantErr: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := tt.c.callLLM(tt.args.ctx, tt.args.injection, uuid.New())
-			if (err != nil) != tt.wantErr {
-				t.Errorf("Client.callLLM() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if got == nil {
-				t.Errorf("Client.callLLM() returned nil response")
-				return
-			}
-			if len(got.Choices) == 0 {
-				t.Errorf("Client.callLLM() returned response with no choices")
-				return
-			}
-			if got.Choices[0].Content != "Hello World" {
-				t.Errorf("Client.callLLM() content = %v, want %v", got.Choices[0].Content, "Hello World")
-			}
-		})
+	return &Client{
+		agent:     agent,
+		modelName: "test-model",
+		logger:    logging.Default(),
 	}
 }
 
-func TestClient_manageChatHistory(t *testing.T) {
-	var ch []llms.MessageContent
-	ch = append(ch, llms.TextParts(llms.ChatMessageTypeHuman, "Hello World"))
-	ch = append(ch, llms.TextParts(llms.ChatMessageTypeHuman, "my name is Scott"))
-	ch = append(ch, llms.TextParts(llms.ChatMessageTypeAI, "I am a bot"))
-	ch = append(ch, llms.TextParts(llms.ChatMessageTypeHuman, "This is chat history"))
-	ch = append(ch, llms.TextParts(llms.ChatMessageTypeHuman, "I am writing a test"))
-	ch = append(ch, llms.TextParts(llms.ChatMessageTypeHuman, "Please work"))
-	ch = append(ch, llms.TextParts(llms.ChatMessageTypeAI, "I am a bot"))
-	ch = append(ch, llms.TextParts(llms.ChatMessageTypeHuman, "This is chat history"))
-	ch = append(ch, llms.TextParts(llms.ChatMessageTypeHuman, "I am writing a test"))
-	ch = append(ch, llms.TextParts(llms.ChatMessageTypeHuman, "Please work"))
+func expvarInt(t *testing.T, v interface{ Value() int64 }) int {
+	t.Helper()
+	return int(v.Value())
+}
 
-	chat3 := ch[:3]
-	type args struct {
-		ctx       context.Context
-		injection []string
-		chatType  llms.ChatMessageType
+func TestSingleMessageResponse_plain(t *testing.T) {
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: "hello there soypet2HappyPedro"}}}
+	client := newTestClient(t, backend)
+
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi pedro"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v", err)
 	}
-	tests := []struct {
-		name    string
-		client  *Client
-		args    args
-		wantLen int
-	}{
-		{
-			name: "no chat",
-			client: &Client{
-				llm:    &mockLLM{},
-				logger: logging.Default(),
-			},
-			args: args{
-				ctx:       context.Background(),
-				injection: []string{"Hello", "World"},
-				chatType:  llms.ChatMessageTypeHuman,
-			},
-			wantLen: 1,
-		},
-		{
-			name: "some chat",
-			client: &Client{
-				llm:         &mockLLM{},
-				chatHistory: chat3,
-				logger:      logging.Default(),
-			},
-			args: args{
-				ctx:       context.Background(),
-				injection: []string{"Hello", "World"},
-				chatType:  llms.ChatMessageTypeHuman,
-			},
-			wantLen: 4,
-		},
-		{
-			name: "full chat",
-			client: &Client{
-				llm:         &mockLLM{},
-				chatHistory: ch,
-				logger:      logging.Default(),
-			},
-			args: args{
-				ctx:       context.Background(),
-				injection: []string{"Hello", "World"},
-				chatType:  llms.ChatMessageTypeHuman,
-			},
-			wantLen: 10,
-		},
+	if got.Text != "hello there soypet2HappyPedro" {
+		t.Errorf("Text = %q", got.Text)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tt.client.manageChatHistory(tt.args.ctx, tt.args.injection, tt.args.chatType)
-			if len(tt.client.chatHistory) != tt.wantLen {
-				fmt.Println(tt.client.chatHistory)
-				t.Errorf("Client.manageChatHistory() = %v, want %v", len(tt.client.chatHistory), tt.wantLen)
-			}
-		})
+	// The exchange must land in the rolling history.
+	if len(client.chatHistory) != 2 {
+		t.Fatalf("chatHistory len = %d, want 2", len(client.chatHistory))
+	}
+	if client.chatHistory[0].Role != llm.RoleUser || !strings.Contains(client.chatHistory[0].Content, "viewer: hi pedro") {
+		t.Errorf("chatHistory[0] = %+v", client.chatHistory[0])
+	}
+	if client.chatHistory[1].Role != llm.RoleAssistant || client.chatHistory[1].Content != "hello there soypet2HappyPedro" {
+		t.Errorf("chatHistory[1] = %+v", client.chatHistory[1])
+	}
+}
+
+func TestSingleMessageResponse_reasoningStripped(t *testing.T) {
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: "<thinking>let me think</thinking>\nhello there"}}}
+	client := newTestClient(t, backend)
+
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v", err)
+	}
+	if got.Text != "hello there" {
+		t.Errorf("Text = %q, want reasoning stripped and cleaned", got.Text)
+	}
+}
+
+func TestSingleMessageResponse_reasoningParseFailure(t *testing.T) {
+	before := expvarInt(t, metrics.EmptyLLMResponseCount)
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: "<thinking>never closed"}}}
+	client := newTestClient(t, backend)
+
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v, want a short apology", err)
+	}
+	if !strings.Contains(got.Text, "sorry") {
+		t.Errorf("Text = %q, want a short apology", got.Text)
+	}
+	if got := expvarInt(t, metrics.EmptyLLMResponseCount); got != before+1 {
+		t.Errorf("EmptyLLMResponseCount = %d, want %d", got, before+1)
+	}
+}
+
+func TestSingleMessageResponse_empty(t *testing.T) {
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: "   "}}}
+	client := newTestClient(t, backend)
+
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v", err)
+	}
+	want := "sorry, I cannot respond to @viewer. Please try again"
+	if got.Text != want {
+		t.Errorf("Text = %q, want %q", got.Text, want)
+	}
+}
+
+func TestSingleMessageResponse_truncatedTo500(t *testing.T) {
+	long := strings.Repeat("a", 600)
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: long}}}
+	client := newTestClient(t, backend)
+
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v", err)
+	}
+	if len(got.Text) != maxResponseChars {
+		t.Errorf("Text length = %d, want %d", len(got.Text), maxResponseChars)
+	}
+}
+
+func TestSingleMessageResponse_llmError(t *testing.T) {
+	before := expvarInt(t, metrics.FailedLLMGenCount)
+	backend := &scriptedBackend{err: errors.New("llm down")}
+	client := newTestClient(t, backend)
+
+	_, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err == nil {
+		t.Fatal("SingleMessageResponse() error = nil, want error")
+	}
+	if got := expvarInt(t, metrics.FailedLLMGenCount); got != before+1 {
+		t.Errorf("FailedLLMGenCount = %d, want %d", got, before+1)
+	}
+}
+
+func TestAppendHistory_capsAtTen(t *testing.T) {
+	client := &Client{logger: logging.Default()}
+
+	for i := 0; i < 15; i++ {
+		client.appendHistory(llm.Message{Role: llm.RoleUser, Content: strings.Repeat("m", i+1)})
+	}
+	if len(client.chatHistory) != maxHistoryMessages {
+		t.Fatalf("chatHistory len = %d, want %d", len(client.chatHistory), maxHistoryMessages)
+	}
+	// The oldest messages must be the ones dropped.
+	if client.chatHistory[0].Content != strings.Repeat("m", 6) {
+		t.Errorf("chatHistory[0] = %q, want the 6th message", client.chatHistory[0].Content)
+	}
+	if client.chatHistory[9].Content != strings.Repeat("m", 15) {
+		t.Errorf("chatHistory[9] = %q, want the 15th message", client.chatHistory[9].Content)
+	}
+}
+
+func TestTruncateChars(t *testing.T) {
+	if got := truncateChars("hello", 10); got != "hello" {
+		t.Errorf("truncateChars(short) = %q", got)
+	}
+	if got := truncateChars("hello world", 5); got != "hello" {
+		t.Errorf("truncateChars = %q, want hello", got)
+	}
+	// Rune safety: no split multibyte characters.
+	if got := truncateChars("héllo wörld", 6); got != "héllo " {
+		t.Errorf("truncateChars(rune) = %q", got)
 	}
 }

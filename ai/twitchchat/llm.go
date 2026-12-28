@@ -2,64 +2,31 @@ package twitchchat
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/Soypete/twitch-llm-bot/ai"
-	"github.com/Soypete/twitch-llm-bot/ai/agent"
+	"github.com/Soypete/twitch-llm-bot/internal/pedro"
 	"github.com/Soypete/twitch-llm-bot/metrics"
 	"github.com/Soypete/twitch-llm-bot/types"
 	"github.com/google/uuid"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/haikeilabs/agentware/go/llm"
+	"github.com/haikeilabs/agentware/go/middleware"
 )
 
-func (c *Client) manageChatHistory(ctx context.Context, injection []string, chatType llms.ChatMessageType) {
-	c.logger.Debug("managing chat history", "type", chatType, "message", strings.Join(injection, " "))
+const (
+	maxHistoryMessages = 10
+	maxResponseChars   = 500
+)
 
-	if len(c.chatHistory) >= 10 {
-		c.logger.Debug("pruning chat history", "old_size", len(c.chatHistory))
-		c.chatHistory = c.chatHistory[1:]
+// appendHistory adds messages to the rolling chat history, keeping only the
+// most recent maxHistoryMessages entries.
+func (c *Client) appendHistory(msgs ...llm.Message) {
+	c.chatHistory = append(c.chatHistory, msgs...)
+	if len(c.chatHistory) > maxHistoryMessages {
+		c.chatHistory = c.chatHistory[len(c.chatHistory)-maxHistoryMessages:]
 	}
-	c.chatHistory = append(c.chatHistory, llms.TextParts(chatType, strings.Join(injection, " ")))
-	c.logger.Debug("updated chat history", "new_size", len(c.chatHistory))
-}
-
-func (c *Client) callLLM(ctx context.Context, injection []string, messageID uuid.UUID) (*llms.ContentResponse, error) {
-	c.logger.Debug("calling LLM", "message", strings.Join(injection, " "), "messageID", messageID)
-
-	now := time.Now().Format(time.DateOnly)
-	c.manageChatHistory(ctx, injection, llms.ChatMessageTypeHuman)
-
-	// Build system prompt with optional stream context addendum
-	systemPrompt := fmt.Sprintf(ai.PedroPrompt, now)
-	if c.streamConfig != "" && c.streamAddendum != "" {
-		systemPrompt += c.streamAddendum
-		c.logger.Debug("using stream context enhanced prompt", "streamConfig", c.streamConfig)
-	}
-
-	messageHistory := []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeSystem, systemPrompt)}
-	messageHistory = append(messageHistory, c.chatHistory...)
-
-	// Get web search tool definition from shared agent package
-	toolDefinition := agent.GetWebSearchToolDefinition()
-
-	c.logger.Debug("generating content", "historyLength", len(messageHistory), "model", c.modelName)
-	resp, err := c.llm.GenerateContent(ctx, messageHistory,
-		llms.WithModel(c.modelName),
-		llms.WithCandidateCount(1),
-		llms.WithMaxLength(500),
-		llms.WithTemperature(0.7),
-		llms.WithPresencePenalty(1.0),
-		llms.WithStopWords([]string{"LUL, PogChamp, Kappa, KappaPride, KappaRoss, KappaWealth"}),
-		llms.WithTools([]llms.Tool{toolDefinition}))
-	if err != nil {
-		c.logger.Error("failed to get LLM response", "error", err.Error())
-		return nil, fmt.Errorf("failed to get llm response: %w", err)
-	}
-
-	c.logger.Debug("successfully generated response", "messageID", messageID)
-	return resp, nil
 }
 
 // SingleMessageResponse is a response from the LLM model to a single message, but to work it needs to have context of chat history
@@ -69,45 +36,44 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 	// Build user message from the chat message
 	userMessage := fmt.Sprintf("%s: %s", msg.Username, msg.Text)
 
-	resp, err := c.callLLM(ctx, []string{userMessage}, messageID)
+	// Build system prompt with optional stream context addendum
+	now := time.Now().Format(time.DateOnly)
+	systemPrompt := fmt.Sprintf(ai.PedroPrompt, now)
+	if c.streamConfig != "" && c.streamAddendum != "" {
+		systemPrompt += c.streamAddendum
+		c.logger.Debug("using stream context enhanced prompt", "streamConfig", c.streamConfig)
+	}
+
+	// The viewer's name is context only; Pedro's Kei identity is the
+	// service principal (or the bot itself), never the viewer.
+	caller := middleware.CallerContext{
+		UserID:    "pedro-twitch",
+		Source:    "twitch",
+		SessionID: messageID.String(),
+		Metadata:  map[string]string{"viewer": msg.Username},
+	}
+
+	text, err := c.agent.Chat(ctx, pedro.ChatRequest{
+		SystemPrompt: systemPrompt,
+		UserMessage:  userMessage,
+		History:      c.chatHistory,
+		Caller:       caller,
+	})
 	if err != nil {
+		if errors.Is(err, pedro.ErrReasoningParse) {
+			c.logger.Warn("could not parse model reasoning, sending apology", "error", err.Error(), "messageID", messageID)
+			metrics.EmptyLLMResponseCount.Add(1)
+			return types.TwitchMessage{
+				Text: "sorry, that one got away from me soypet2ConfusedPedro",
+				UUID: messageID,
+			}, nil
+		}
 		c.logger.Error("failed to generate response", "error", err.Error(), "messageID", messageID)
 		metrics.FailedLLMGenCount.Add(1)
 		return types.TwitchMessage{}, err
 	}
 
-	// Check if the LLM wants to call a tool
-	if len(resp.Choices) > 0 && len(resp.Choices[0].ToolCalls) > 0 {
-		toolCall := resp.Choices[0].ToolCalls[0]
-		c.logger.Debug("tool call requested", "function", toolCall.FunctionCall.Name, "messageID", messageID)
-
-		if toolCall.FunctionCall.Name == "web_search" {
-			// Parse the tool call using shared agent package
-			query, err := agent.ParseWebSearchToolCall(toolCall)
-			if err != nil {
-				c.logger.Error("failed to parse tool call arguments", "error", err.Error())
-				return types.TwitchMessage{
-					Text: "Sorry, I had trouble understanding the search request soypet2ConfusedPedro",
-					UUID: messageID,
-				}, nil
-			}
-
-			c.logger.Debug("web search requested via tool call", "query", query, "messageID", messageID)
-			msg.UUID = messageID
-			return types.TwitchMessage{
-				Text: "one second and I will look that up for you soypet2Thinking",
-				UUID: messageID,
-				WebSearch: &types.WebSearchRequest{
-					Query:       query,
-					OriginalMsg: msg,
-					ChatHistory: c.chatHistory,
-				},
-			}, nil
-		}
-	}
-
-	// No tool call, process the text response
-	prompt := ai.CleanResponse(resp.Choices[0].Content)
+	prompt := ai.CleanResponse(text)
 	if prompt == "" {
 		c.logger.Warn("empty response from LLM", "messageID", messageID)
 		metrics.EmptyLLMResponseCount.Add(1)
@@ -117,9 +83,15 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 			UUID: messageID,
 		}, nil
 	}
+	if len(prompt) > maxResponseChars {
+		prompt = truncateChars(prompt, maxResponseChars)
+	}
 
-	// Add Pedro's response to chat history
-	c.manageChatHistory(ctx, []string{prompt}, llms.ChatMessageTypeAI)
+	// Add the exchange to chat history
+	c.appendHistory(
+		llm.Message{Role: llm.RoleUser, Content: userMessage},
+		llm.Message{Role: llm.RoleAssistant, Content: prompt},
+	)
 
 	c.logger.Debug("successful response generation", "messageID", messageID, "messageLength", len(prompt))
 	metrics.SuccessfulLLMGenCount.Add(1)
@@ -140,60 +112,11 @@ func (c *Client) Play20Questions(ctx context.Context, msg types.TwitchMessage, m
 	return "", nil
 }
 
-// ExecuteWebSearch performs a web search and generates a response based on the results
-func (c *Client) ExecuteWebSearch(ctx context.Context, request *types.WebSearchRequest, responseChan chan<- types.TwitchMessage) {
-	c.logger.Debug("executing web search", "query", request.Query, "originalMessageID", request.OriginalMsg.UUID)
-
-	// Perform the search
-	searchResult, err := c.ddgClient.Search(request.Query)
-	if err != nil {
-		c.logger.Error("web search failed", "error", err.Error(), "query", request.Query, "messageID", request.OriginalMsg.UUID)
-		metrics.WebSearchFailCount.Add(1)
-		responseChan <- types.TwitchMessage{
-			Text: "Sorry, I couldn't search for that information right now soypet2ConfusedPedro",
-			UUID: request.OriginalMsg.UUID,
-		}
-		return
+// truncateChars shortens s to at most n runes.
+func truncateChars(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
 	}
-
-	metrics.WebSearchSuccessCount.Add(1)
-	c.logger.Debug("web search successful", "query", request.Query, "messageID", request.OriginalMsg.UUID)
-
-	now := time.Now().Format(time.DateOnly)
-
-	systemPrompt := fmt.Sprintf(ai.PedroPrompt, now)
-	messageHistory := []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeSystem, systemPrompt)}
-	// messageHistory = append(messageHistory, request.ChatHistory...)
-	messageHistory = append(messageHistory, llms.TextParts(llms.ChatMessageTypeSystem,
-		fmt.Sprintf("Pedro, we have called the duckduckgo search api and the following is the json formatted response: %s. Please provide a helpful summary to the user's question. If you still cannot answer, apologize and ask them to try again.", searchResult)))
-	messageHistory = append(messageHistory, llms.TextParts(llms.ChatMessageTypeHuman, request.Query))
-
-	resp, err := c.llm.GenerateContent(ctx, messageHistory,
-		llms.WithModel(c.modelName),
-		llms.WithCandidateCount(1),
-		llms.WithMaxLength(500),
-		llms.WithTemperature(0.7),
-		llms.WithPresencePenalty(1.0))
-	if err != nil {
-		c.logger.Error("failed to generate response with search results", "error", err.Error())
-		responseChan <- types.TwitchMessage{
-			Text: "Sorry, I found the information but couldn't process it soypet2ConfusedPedro",
-			UUID: request.OriginalMsg.UUID,
-		}
-		return
-	}
-
-	cleanedResponse := ai.CleanResponse(resp.Choices[0].Content)
-	if cleanedResponse == "" {
-		c.logger.Error("llm returned empty response", "responselen", len(responseChan))
-	}
-
-	// Update chat history with the search-informed response
-	c.manageChatHistory(ctx, []string{cleanedResponse}, llms.ChatMessageTypeAI)
-
-	c.logger.Debug("sending web search response", "messageID", request.OriginalMsg.UUID, "responseLength", len(cleanedResponse))
-	responseChan <- types.TwitchMessage{
-		Text: cleanedResponse,
-		UUID: request.OriginalMsg.UUID,
-	}
+	return string(r[:n])
 }
