@@ -101,6 +101,7 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 	prompt := ai.CleanResponse(text)
 	if prompt == "" {
 		c.logger.Warn("empty response from LLM", "messageID", messageID)
+		metrics.EmptyLLMResponseCount.Add(1)
 		metrics.TwitchChatTurnFailureCount.Add(1)
 		// We are trying to tag the user to get them to try again with a better prompt.
 		return types.TwitchMessage{

@@ -134,6 +134,7 @@ func TestSingleMessageResponse_reasoningParseFailure(t *testing.T) {
 
 func TestSingleMessageResponse_emptyResponseApologyCounted(t *testing.T) {
 	before := expvarInt(t, metrics.TwitchChatTurnFailureCount)
+	beforeEmpty := expvarInt(t, metrics.EmptyLLMResponseCount)
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "   "}}}
 	client := newTestClient(t, backend)
 
@@ -147,6 +148,9 @@ func TestSingleMessageResponse_emptyResponseApologyCounted(t *testing.T) {
 	}
 	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != before+1 {
 		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, before+1)
+	}
+	if got := expvarInt(t, metrics.EmptyLLMResponseCount); got != beforeEmpty+1 {
+		t.Errorf("EmptyLLMResponseCount = %d, want %d", got, beforeEmpty+1)
 	}
 }
 
