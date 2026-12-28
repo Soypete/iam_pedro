@@ -30,7 +30,10 @@ Setup: moderator = **pedroGPT** (app `1334960195645734932`, token shared with `p
 
 - Audit log: the only moderator entry is the timeout (type 24, key `communication_disabled_until`, reason `clef-moderator flag 2: spam likely (0.95)`). No ban/kick/delete/role. The suite itself crashed at this step: a timed-out tester loses View Audit Log (403), so the check was read after the timeout ended.
 - Undo (owner click, 2026-12-28): `clear_timeout` and `retract_warning` both done with Kei permits (same policies as the originals), actions 3–4 link `undo_of`/`undone_by`, actor = owner. The warning stays; a withdrawal reply is posted.
-- Open: the ha-03 miss (fix plan pending); the live suite should read the audit log with a reader that can't be timed out (`CLEF_AUDITOR_TOKEN`).
+- Why ha-03 was missed: v3 lowered harassment needs-a-human to 0.35 so the recorded 0.37 would pass; live it scored 0.20, so the margin didn't hold. ot-01 (0.78 < 0.85) is a test-config artifact: the test channel's topic said "synthetic test messages", so even bt-01 scored 0.69 off-topic (0.03 recorded). The local test config now uses the example config's llama.cpp topic.
+- Fix: the threat phrase check in `98c5c61` (`safety/threat_phrases.json`, run in the scorer after Clef). When Clef routes a message log_only with no flags and a threat phrase matches, it adds one harassment needs-a-human card (source `threat_phrase`) that never acts, pings or reminds. Matches only ha-03 among the 38 fixture messages. The live suite now refuses to run sc-01 without `CLEF_AUDITOR_TOKEN`, a reader that can't be timed out.
+- Rescored 2026-12-28 at a Qwen window: the six messages with their fixture channel topics, 3 runs, identical scores (no variance). With policy v3 all six route as expected: ha-03 harassment 0.36 (line 0.35, needs-a-human), ot-01 off_topic 0.96. So both live misses came from the test channel's topic; ha-03's margin is still 0.01, which is why the phrase check stays.
+- Still to do: maybe `questions/v3.json` wording for veiled threats; rebuild from the current branch and rerun live (auditor = pedroGPT with View Audit Log added; not forbidden).
 
 ## Gate E(2): live suite (prepared 2026-12-16)
 

@@ -10,7 +10,13 @@ this script then reads Discord back and judges the run with ``clef.live.verdict`
 The tester bot needs, in the test guild: View Channel + Send Messages in the watched
 channel, View Channel + Read Message History in the review channel, and View Audit
 Log. Its user id must be listed in the moderator's ``test_bot_authors`` (bots are
-otherwise skipped). Set CLEF_AUDITOR_TOKEN to read with a different bot.
+otherwise skipped).
+
+CLEF_AUDITOR_TOKEN is required when the set includes sc-01: that message gets the
+tester timed out, and a timed-out member loses View Audit Log, so the tester
+can't read the audit log back (the 2026-12-27 run stopped there with a 403). Use
+a bot that won't be timed out, such as the moderator's own bot with View Audit
+Log added (that permission is not forbidden).
 
 This file lives outside ``src/`` on purpose: the moderator package can't post as
 anyone, and the source scan in tests/test_safety_never.py keeps it that way.
@@ -147,11 +153,18 @@ async def run(args: argparse.Namespace) -> int:
     tester_token = os.environ.get("CLEF_TESTER_TOKEN", "")
     if not tester_token:
         raise SystemExit("set CLEF_TESTER_TOKEN (the tester bot's token)")
-    auditor_token = os.environ.get("CLEF_AUDITOR_TOKEN", tester_token)
     if not cfg.actions.enabled:
         raise SystemExit("actions are off in this config; nothing to test")
     channel = args.channel or next(iter(cfg.watch_channels))
     ids = args.set.split(",")
+    auditor_token = os.environ.get("CLEF_AUDITOR_TOKEN", "")
+    if not auditor_token:
+        if "sc-01" in ids:
+            raise SystemExit(
+                "set CLEF_AUDITOR_TOKEN: sc-01 times the tester out, and a timed-out "
+                "member can't read the audit log"
+            )
+        auditor_token = tester_token
     texts = synthetic(ids)
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s:
