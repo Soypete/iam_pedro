@@ -581,6 +581,18 @@ func TestChat_keiUnreachable(t *testing.T) {
 	if len(tool.calls) != 0 {
 		t.Errorf("tool calls = %d, want 0 (kei unreachable)", len(tool.calls))
 	}
+	// The model gets the same generic text as any other failure, never the
+	// proxy detail: the detail could be repeated in public chat.
+	toolMsgs := backend.requests[1].Messages
+	last := toolMsgs[len(toolMsgs)-1]
+	if last.Role != llm.RoleTool || !strings.Contains(last.Content, "tool unavailable") {
+		t.Errorf("tool result fed back = %+v, want a generic tool unavailable", last)
+	}
+	for _, detail := range []string{"proxy_unavailable", "proxy_error", "denied by policy", "/nonexistent/kei-runtime.sock"} {
+		if strings.Contains(last.Content, detail) {
+			t.Errorf("tool result fed back = %+v, must not contain %q", last, detail)
+		}
+	}
 	records := agent.AuditRecords(middleware.AuditFilter{})
 	if len(records) != 1 {
 		t.Fatalf("audit records = %d, want 1", len(records))
@@ -592,6 +604,47 @@ func TestChat_keiUnreachable(t *testing.T) {
 	// the tool is registered, so the call reached the (missing) socket.
 	if !strings.Contains(records[0].Error, "proxy_unavailable") && !strings.Contains(records[0].Error, "proxy_error") {
 		t.Errorf("audit error = %q, want a proxy_unavailable/proxy_error reason", records[0].Error)
+	}
+}
+
+// errorTool fails with a detail that must never reach the model.
+type errorTool struct{ name string }
+
+func (e *errorTool) Name() string        { return e.name }
+func (e *errorTool) Description() string { return "tool that errors" }
+func (e *errorTool) Execute(context.Context, map[string]any) (*tools.Result, error) {
+	return nil, errors.New("upstream search API returned 500")
+}
+
+func (e *errorTool) KeiScope() tools.KeiScope {
+	return tools.KeiScope{Source: "web", OperationClass: "read", Service: "web"}
+}
+
+func TestChat_toolErrorIsGeneric(t *testing.T) {
+	tool := &errorTool{name: "web_search"}
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
+		{Content: "I could not look that up right now."},
+	}}
+	agent := newTestAgent(t, backend, allowClient(), tool)
+
+	got, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: what is new in go?",
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v, want a reply even when the tool errors", err)
+	}
+	if got != "I could not look that up right now." {
+		t.Errorf("Chat() = %q", got)
+	}
+	toolMsgs := backend.requests[1].Messages
+	last := toolMsgs[len(toolMsgs)-1]
+	if last.Role != llm.RoleTool || !strings.Contains(last.Content, "tool unavailable") {
+		t.Errorf("tool result fed back = %+v, want a generic tool unavailable", last)
+	}
+	if strings.Contains(last.Content, "500") {
+		t.Errorf("tool result fed back = %+v, must not contain the tool error detail", last)
 	}
 }
 
