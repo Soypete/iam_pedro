@@ -279,12 +279,14 @@ func (irc *IRC) ConnectIRC(ctx context.Context, wg *sync.WaitGroup) error {
 
 	c.Say(peteTwitchChannel, "Hello, my name is Pedro_el_asistente I am here to help you.")
 
-	// Start the async response handler
-	go irc.handleAsyncResponses(ctx)
-
+	// Publish the client before starting the async response handler, so
+	// the handler never sees a nil client for this connection.
 	irc.clientMu.Lock()
 	irc.client = c
 	irc.clientMu.Unlock()
+
+	// Start the async response handler
+	go irc.handleAsyncResponses(ctx)
 	return nil
 }
 
@@ -353,11 +355,12 @@ func (irc *IRC) handleAsyncResponses(ctx context.Context) {
 				irc.logger.Debug("FAQ response, skipping database insert")
 			}
 
-			// Send the response to Twitch chat
+			// Send the response to Twitch chat. A nil client means a
+			// reconnect swapped it; keep waiting for the next response.
 			client := irc.currentClient()
 			if client == nil {
 				irc.logger.Warn("no IRC client, dropping async response", "messageID", response.UUID)
-				return
+				continue
 			}
 			client.Say(peteTwitchChannel, response.Text)
 			metrics.TwitchMessageSentCount.Add(1)

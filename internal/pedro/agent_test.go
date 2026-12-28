@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -842,11 +843,11 @@ func (b *blockingBackend) ModelName() string               { return "test-model"
 func (b *blockingBackend) ContextWindowSize() int          { return 0 }
 
 func TestChat_backendErrorIsNotTurnFailure(t *testing.T) {
-	// A backend error (the LLM endpoint is down) is an infrastructure
+	// A transport error (the LLM endpoint is down) is an infrastructure
 	// failure: it surfaces as ErrBackendUnavailable, NOT as a turn
 	// failure, so callers log it at Error and count it as a failed
 	// generation.
-	backend := &scriptedBackend{err: errors.New("llm down")}
+	backend := &scriptedBackend{err: &url.Error{Op: "Post", URL: "http://llm/v1/chat/completions", Err: errors.New("connection refused")}}
 	agent, _ := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	_, err := agent.Chat(context.Background(), ChatRequest{

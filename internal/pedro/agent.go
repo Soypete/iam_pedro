@@ -41,12 +41,14 @@ var (
 	// no apology is posted while the bot is going down.
 	ErrTurnTimeout = errors.New("pedro: turn timed out")
 	// ErrModelOutput means the model's output could not be executed, for
-	// example a malformed tool call. The model caused it, so the viewer
-	// gets a short apology. Backend failures are NOT wrapped this way;
-	// they come back as ErrBackendUnavailable.
+	// example a malformed tool call or a response the SDK could not
+	// decode. The model caused it, so the viewer gets a short apology.
+	// Transport and status failures are NOT wrapped this way; they come
+	// back as ErrBackendUnavailable.
 	ErrModelOutput = errors.New("pedro: model output could not be executed")
-	// ErrBackendUnavailable means the model backend itself failed (the
-	// LLM endpoint is down, the request timed out, ...). It is an
+	// ErrBackendUnavailable means the model backend could not be reached
+	// or refused the request (the LLM endpoint is down, the request
+	// timed out, the server returned a non-200 status). It is an
 	// infrastructure failure, NOT a turn failure: callers log it at
 	// Error and count it as a failed generation.
 	ErrBackendUnavailable = errors.New("pedro: model backend unavailable")

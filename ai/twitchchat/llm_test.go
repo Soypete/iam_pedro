@@ -3,6 +3,7 @@ package twitchchat
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -273,11 +274,12 @@ func TestSingleMessageResponse_truncatedTrailingSpace(t *testing.T) {
 }
 
 func TestSingleMessageResponse_backendUnavailableApology(t *testing.T) {
-	// A backend outage is an infrastructure failure: it is counted as a
-	// failed LLM generation, but the viewer still gets a short apology.
+	// A backend outage (a transport error) is an infrastructure failure:
+	// it is counted as a failed LLM generation, but the viewer still
+	// gets a short apology.
 	beforeFail := expvarInt(t, metrics.FailedLLMGenCount)
 	beforeTurn := expvarInt(t, metrics.TwitchChatTurnApologyCount)
-	backend := &scriptedBackend{err: errors.New("llm down")}
+	backend := &scriptedBackend{err: &url.Error{Op: "Post", URL: "http://llm/v1/chat/completions", Err: errors.New("connection refused")}}
 	client := newTestClient(t, backend)
 
 	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
