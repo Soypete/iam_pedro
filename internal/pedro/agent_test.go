@@ -13,6 +13,7 @@ import (
 	"github.com/haikeilabs/agentware/go/kei/runtimesocket"
 	"github.com/haikeilabs/agentware/go/llm"
 	"github.com/haikeilabs/agentware/go/middleware"
+	"github.com/haikeilabs/agentware/go/reasoning"
 	"github.com/haikeilabs/agentware/go/tools"
 )
 
@@ -468,6 +469,32 @@ func TestChat_reasoningCloseTagOnly(t *testing.T) {
 	}
 	if got != "\nhello there" {
 		t.Errorf("Chat() = %q, want the reasoning stripped", got)
+	}
+}
+
+func TestChat_reasoningExplicitOptionsUsedAsGiven(t *testing.T) {
+	// A non-nil Config.Reasoning is used exactly as given: the zero value
+	// has ImplicitOpen false, so close-tag-only output fails closed instead
+	// of being stripped by the default.
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{Content: "let me think about this\n</think>\nhello there"},
+	}}
+	agent, err := New(Config{
+		Backend:   backend,
+		KeiClient: allowClient(),
+		Tools:     []tools.Tool{&fakeTool{name: "web_search"}},
+		Reasoning: &reasoning.Options{},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	_, err = agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	})
+	if !errors.Is(err, ErrReasoningParse) {
+		t.Fatalf("Chat() error = %v, want ErrReasoningParse (explicit options must not be overridden by the default)", err)
 	}
 }
 
