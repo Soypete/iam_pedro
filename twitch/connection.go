@@ -32,8 +32,8 @@ type IRC struct {
 	modDB                    database.ModActionWriter
 	modelName                string
 	wg                       *sync.WaitGroup
-	clientMu                 sync.RWMutex // guards Client
-	Client                   *v2.Client
+	clientMu                 sync.RWMutex // guards client
+	client                   *v2.Client
 	tok                      *oauth2.Token
 	tokenRefreshTime         time.Time     // Time when the token was last refreshed
 	connectedToken           string        // access token the IRC client was built with
@@ -280,9 +280,35 @@ func (irc *IRC) ConnectIRC(ctx context.Context, wg *sync.WaitGroup) error {
 	go irc.handleAsyncResponses(ctx)
 
 	irc.clientMu.Lock()
-	irc.Client = c
+	irc.client = c
 	irc.clientMu.Unlock()
 	return nil
+}
+
+// currentClient returns the current IRC client, or nil if there is none.
+func (irc *IRC) currentClient() *v2.Client {
+	irc.clientMu.RLock()
+	defer irc.clientMu.RUnlock()
+	return irc.client
+}
+
+// Connect connects the current IRC client.
+func (irc *IRC) Connect() error {
+	client := irc.currentClient()
+	if client == nil {
+		return errors.New("twitch: no IRC client to connect")
+	}
+	return client.Connect()
+}
+
+// Disconnect disconnects the current IRC client, if any.
+func (irc *IRC) Disconnect() error {
+	irc.clientMu.Lock()
+	defer irc.clientMu.Unlock()
+	if irc.client == nil {
+		return nil
+	}
+	return irc.client.Disconnect()
 }
 
 // StartChatTurnWorker starts the chat turn worker (turns run off the IRC
@@ -325,7 +351,12 @@ func (irc *IRC) handleAsyncResponses(ctx context.Context) {
 			}
 
 			// Send the response to Twitch chat
-			irc.Client.Say(peteTwitchChannel, response.Text)
+			client := irc.currentClient()
+			if client == nil {
+				irc.logger.Warn("no IRC client, dropping async response", "messageID", response.UUID)
+				return
+			}
+			client.Say(peteTwitchChannel, response.Text)
 			metrics.TwitchMessageSentCount.Add(1)
 		}
 	}

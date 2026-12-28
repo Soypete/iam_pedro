@@ -175,7 +175,7 @@ func TestHandleChat_RepliesOnlyWhenMentioned(t *testing.T) {
 				logger:          logging.Default(),
 				asyncResponseCh: make(chan types.TwitchMessage, 1),
 				chatTurnCh:      make(chan types.TwitchMessage, chatTurnQueueSize),
-				Client:          v2.NewClient("test", "oauth:test"),
+				client:          v2.NewClient("test", "oauth:test"),
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -235,7 +235,7 @@ func TestHandleChat_returnsBeforeTurnFinishes(t *testing.T) {
 		modelName:  "test",
 		logger:     logging.Default(),
 		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
-		Client:     v2.NewClient("test", "oauth:test"),
+		client:     v2.NewClient("test", "oauth:test"),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -272,7 +272,7 @@ func TestHandleChat_dropsWhenQueueFull(t *testing.T) {
 		modelName:  "test",
 		logger:     logging.Default(),
 		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
-		Client:     v2.NewClient("test", "oauth:test"),
+		client:     v2.NewClient("test", "oauth:test"),
 	}
 	// Fill the queue with no worker draining it.
 	for i := 0; i < cap(irc.chatTurnCh); i++ {
@@ -307,7 +307,7 @@ func TestHandleChatTurns_stopsOnCancelWithoutRunningQueuedTurn(t *testing.T) {
 		modelName:  "test",
 		logger:     logging.Default(),
 		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
-		Client:     v2.NewClient("test", "oauth:test"),
+		client:     v2.NewClient("test", "oauth:test"),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -373,7 +373,7 @@ func TestStartChatTurnWorker_startsOnceAndRunsTurnsOneAtATime(t *testing.T) {
 		modelName:  "test",
 		logger:     logging.Default(),
 		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
-		Client:     v2.NewClient("test", "oauth:test"),
+		client:     v2.NewClient("test", "oauth:test"),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
