@@ -28,6 +28,9 @@ var ErrReasoningParse = errors.New("pedro: could not parse model reasoning")
 // DefaultMaxIterations caps tool-call rounds per chat turn.
 const DefaultMaxIterations = 4
 
+// DefaultTurnTimeout bounds one chat turn (inference plus tool calls).
+const DefaultTurnTimeout = 30 * time.Second
+
 // Config configures an Agent.
 type Config struct {
 	// ModelEndpoint is the base URL of an OpenAI-compatible endpoint
@@ -51,6 +54,9 @@ type Config struct {
 	// MaxIterations caps tool-call rounds per chat turn.
 	// Zero means DefaultMaxIterations.
 	MaxIterations int
+	// TurnTimeout bounds one chat turn (inference plus tool calls).
+	// Zero means DefaultTurnTimeout.
+	TurnTimeout time.Duration
 	// Tools are registered with the agent and offered to the model.
 	Tools []tools.Tool
 	// Logger is used by the Kei evaluator. Defaults to slog.Default().
@@ -71,13 +77,11 @@ type Config struct {
 // Agent is Pedro's agent stack: a backend, an inference executor, and an
 // audited tool client governed by Kei.
 type Agent struct {
-	backend    llm.Backend
-	exec       executor.Executor
-	registry   *tools.ToolRegistry
-	toolClient *middleware.AuditedToolClient
-	reasoning  *reasoning.Adapter
-	modelName  string
-	logger     *slog.Logger
+	exec        executor.Executor
+	toolClient  *middleware.AuditedToolClient
+	reasoning   *reasoning.Adapter
+	turnTimeout time.Duration
+	logger      *slog.Logger
 }
 
 // New builds an Agent from cfg. When Kei (kei-proxy) is unreachable, every
@@ -93,6 +97,10 @@ func New(cfg Config) (*Agent, error) {
 	maxIterations := cfg.MaxIterations
 	if maxIterations <= 0 {
 		maxIterations = DefaultMaxIterations
+	}
+	turnTimeout := cfg.TurnTimeout
+	if turnTimeout <= 0 {
+		turnTimeout = DefaultTurnTimeout
 	}
 
 	var backend llm.Backend
@@ -167,13 +175,11 @@ func New(cfg Config) (*Agent, error) {
 	})
 
 	return &Agent{
-		backend:    backend,
-		exec:       exec,
-		registry:   registry,
-		toolClient: toolClient,
-		reasoning:  reasoning.New(),
-		modelName:  backend.ModelName(),
-		logger:     cfg.Logger,
+		exec:        exec,
+		toolClient:  toolClient,
+		reasoning:   reasoning.New(),
+		turnTimeout: turnTimeout,
+		logger:      cfg.Logger,
 	}, nil
 }
 
@@ -190,9 +196,12 @@ type ChatRequest struct {
 }
 
 // Chat runs the inference loop for one turn and returns the model's final
-// reply with reasoning stripped, so reasoning never reaches chat. It wraps
-// ErrReasoningParse when the output cannot be parsed.
+// reply with reasoning stripped, so reasoning never reaches chat. One turn
+// is bounded by the agent's TurnTimeout.
 func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, a.turnTimeout)
+	defer cancel()
+
 	result, err := a.exec.Execute(ctx, executor.ExecuteRequest{
 		SystemPrompt: req.SystemPrompt,
 		UserMessage:  req.UserMessage,
@@ -224,9 +233,4 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 // AuditRecords returns the audit records captured by the tool client.
 func (a *Agent) AuditRecords(filter middleware.AuditFilter) []middleware.AuditRecord {
 	return a.toolClient.Records(filter)
-}
-
-// ModelName returns the model the agent talks to.
-func (a *Agent) ModelName() string {
-	return a.modelName
 }

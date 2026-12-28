@@ -50,6 +50,9 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 		ModelEndpoint: llmPath,
 		ModelName:     modelName,
 		Tools:         []tools.Tool{pedro.NewWebSearchTool(duckduckgo.NewClient())},
+		// Twitch chat answers must stay fast: one tool round (a web
+		// search) plus the final reply, then stop.
+		MaxIterations: 2,
 		Logger:        logger.Logger,
 	})
 	if err != nil {
