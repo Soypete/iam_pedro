@@ -51,7 +51,7 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 	agent, err := pedro.New(pedro.Config{
 		ModelEndpoint: llmPath,
 		ModelName:     modelName,
-		Tools:         []tools.Tool{pedro.NewWebSearchTool(duckduckgo.NewClient())},
+		Tools:         []tools.Tool{pedro.NewWebSearchTool(pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()))},
 		// Pedro's Kei subject is his service principal (from the
 		// environment) when configured; the viewer is never the caller.
 		Source: "twitch",

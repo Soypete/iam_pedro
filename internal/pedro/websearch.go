@@ -3,6 +3,7 @@ package pedro
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/Soypete/twitch-llm-bot/duckduckgo"
@@ -15,26 +16,55 @@ import (
 // names allow [a-zA-Z0-9_-] only, so no dots.
 const WebSearchToolName = "web_search"
 
-// DefaultWebSearchResultRunes caps how much search result text is fed back
-// to the model, per extracted field.
-const DefaultWebSearchResultRunes = 4096
+// DefaultWebSearchFieldRunes caps each extracted text field of a search
+// result.
+const DefaultWebSearchFieldRunes = 512
 
-// Searcher performs a web search and returns the raw result payload.
-// duckduckgo.Client satisfies this.
+// DefaultWebSearchOutputRunes caps the total search output fed back to the
+// model.
+const DefaultWebSearchOutputRunes = 4096
+
+// maxSearchListItems is how many results and related topics are projected.
+const maxSearchListItems = 5
+
+// SearchResult is one projected web search hit: a URL, a title, and a
+// snippet.
+type SearchResult struct {
+	URL     string `json:"url,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Snippet string `json:"snippet,omitempty"`
+}
+
+// SearchPayload is the Pedro-owned projection of a web search response:
+// the heading, the abstract, and the top results and related topics.
+// Infoboxes and image metadata are dropped.
+type SearchPayload struct {
+	Heading       string         `json:"heading,omitempty"`
+	Abstract      string         `json:"abstract,omitempty"`
+	Results       []SearchResult `json:"results,omitempty"`
+	RelatedTopics []SearchResult `json:"relatedTopics,omitempty"`
+}
+
+// Searcher performs a web search and returns the projected payload.
 type Searcher interface {
-	Search(ctx context.Context, query string) ([]byte, error)
+	Search(ctx context.Context, query string) (*SearchPayload, error)
 }
 
 // WebSearchTool searches the web for current information. It is read-only:
 // it only queries the search API and returns the result to the model.
 type WebSearchTool struct {
 	Searcher       Searcher
-	MaxResultRunes int
+	MaxFieldRunes  int
+	MaxOutputRunes int
 }
 
 // NewWebSearchTool creates a WebSearchTool backed by searcher.
 func NewWebSearchTool(searcher Searcher) *WebSearchTool {
-	return &WebSearchTool{Searcher: searcher, MaxResultRunes: DefaultWebSearchResultRunes}
+	return &WebSearchTool{
+		Searcher:       searcher,
+		MaxFieldRunes:  DefaultWebSearchFieldRunes,
+		MaxOutputRunes: DefaultWebSearchOutputRunes,
+	}
 }
 
 // Name returns the tool name.
@@ -72,9 +102,10 @@ func (t *WebSearchTool) KeiScope() tools.KeiScope {
 	}
 }
 
-// Execute runs the web search and returns the result payload, capped by
-// MaxResultRunes on the extracted text fields. Failures are returned as
-// unsuccessful results so the model can tell the user, not as hard errors.
+// Execute runs the web search and returns the projected result, capped by
+// MaxFieldRunes per field and MaxOutputRunes in total. Failures are
+// returned as unsuccessful results so the model can tell the user, not as
+// hard errors.
 func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) (*tools.Result, error) {
 	query, _ := args["query"].(string)
 	query = strings.TrimSpace(query)
@@ -85,38 +116,105 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) (*tool
 		return &tools.Result{Success: false, Error: "no search backend configured"}, nil
 	}
 
-	raw, err := t.Searcher.Search(ctx, query)
+	payload, err := t.Searcher.Search(ctx, query)
 	if err != nil {
 		metrics.WebSearchFailCount.Add(1)
 		return &tools.Result{Success: false, Error: "web search failed"}, nil
 	}
 	metrics.WebSearchSuccessCount.Add(1)
 
-	return &tools.Result{Success: true, Output: capSearchResult(raw, t.MaxResultRunes)}, nil
+	return &tools.Result{Success: true, Output: t.render(payload)}, nil
 }
 
-// capSearchResult limits the search text fed to the model. It caps the
-// extracted text fields of each result (title, snippet, URL) by runes so
-// the output stays valid JSON and valid UTF-8, instead of cutting the raw
-// JSON bytes. A payload that is not JSON is capped as a plain rune string.
-func capSearchResult(raw []byte, maxRunes int) string {
-	if maxRunes <= 0 {
-		return string(raw)
+// render caps each field at MaxFieldRunes and stops adding results once
+// the total reaches MaxOutputRunes, so the output stays valid JSON and
+// valid UTF-8.
+func (t *WebSearchTool) render(p *SearchPayload) string {
+	if p == nil {
+		return "{}"
 	}
-	var payload duckduckgo.Response
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return truncateRunes(string(raw), maxRunes)
+	fieldCap := t.MaxFieldRunes
+	if fieldCap <= 0 {
+		fieldCap = DefaultWebSearchFieldRunes
 	}
-	for i := range payload.Results {
-		payload.Results[i].Text = truncateRunes(payload.Results[i].Text, maxRunes)
-		payload.Results[i].Result = truncateRunes(payload.Results[i].Result, maxRunes)
-		payload.Results[i].FirstURL = truncateRunes(payload.Results[i].FirstURL, maxRunes)
+	totalCap := t.MaxOutputRunes
+	if totalCap <= 0 {
+		totalCap = DefaultWebSearchOutputRunes
 	}
-	out, err := json.Marshal(payload)
+
+	out := SearchPayload{
+		Heading:  truncateRunes(p.Heading, fieldCap),
+		Abstract: truncateRunes(p.Abstract, fieldCap),
+	}
+	used := len([]rune(out.Heading)) + len([]rune(out.Abstract))
+
+	add := func(list []SearchResult) []SearchResult {
+		var kept []SearchResult
+		for _, r := range list {
+			c := SearchResult{
+				URL:     truncateRunes(r.URL, fieldCap),
+				Title:   truncateRunes(r.Title, fieldCap),
+				Snippet: truncateRunes(r.Snippet, fieldCap),
+			}
+			cost := len([]rune(c.URL)) + len([]rune(c.Title)) + len([]rune(c.Snippet))
+			if used+cost > totalCap {
+				break
+			}
+			used += cost
+			kept = append(kept, c)
+		}
+		return kept
+	}
+	out.Results = add(p.Results)
+	out.RelatedTopics = add(p.RelatedTopics)
+
+	b, err := json.Marshal(out)
 	if err != nil {
-		return truncateRunes(string(raw), maxRunes)
+		return "{}"
 	}
-	return string(out)
+	return string(b)
+}
+
+// NewDuckDuckGoSearcher adapts a duckduckgo.Client to Searcher, projecting
+// the API response into the bounded Pedro-owned shape.
+func NewDuckDuckGoSearcher(client *duckduckgo.Client) Searcher {
+	return &duckduckgoSearcher{client: client}
+}
+
+type duckduckgoSearcher struct {
+	client *duckduckgo.Client
+}
+
+func (d *duckduckgoSearcher) Search(ctx context.Context, query string) (*SearchPayload, error) {
+	raw, err := d.client.Search(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	var resp duckduckgo.Response
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("parse search response: %w", err)
+	}
+	return projectDuckDuckGo(resp), nil
+}
+
+// projectDuckDuckGo keeps the heading, the abstract, and the top
+// maxSearchListItems results and related topics; everything else (infobox,
+// images, icons) is dropped.
+func projectDuckDuckGo(resp duckduckgo.Response) *SearchPayload {
+	p := &SearchPayload{Heading: resp.Heading, Abstract: resp.Abstract}
+	for i, r := range resp.Results {
+		if i == maxSearchListItems {
+			break
+		}
+		p.Results = append(p.Results, SearchResult{URL: r.FirstURL, Title: r.Text, Snippet: r.Result})
+	}
+	for i, r := range resp.RelatedTopics {
+		if i == maxSearchListItems {
+			break
+		}
+		p.RelatedTopics = append(p.RelatedTopics, SearchResult{URL: r.FirstURL, Title: r.Text, Snippet: r.Result})
+	}
+	return p
 }
 
 // truncateRunes shortens s to at most n runes.

@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// maxResponseBodyBytes bounds how much of a search API response is read.
+const maxResponseBodyBytes = 1 << 20 // 1 MiB
+
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
@@ -116,7 +119,7 @@ func (c *Client) Search(ctx context.Context, query string) ([]byte, error) {
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("API returned status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse body")
 	}
@@ -170,7 +173,7 @@ func (c *Client) SearchWithOptions(query string, options SearchOptions) (*Respon
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("API returned status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse body| %w", err)
 	}
