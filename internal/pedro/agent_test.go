@@ -97,31 +97,19 @@ func (s *stubKeiClient) Authorize(_ context.Context, req evaluator.AuthorizeRequ
 	return s.response, s.err
 }
 
-// stubRegistrations answers the trusted-registry check for every tool,
-// standing in for a ToolRegistry in allow-path tests.
-type stubRegistrations struct{}
-
-func (stubRegistrations) RegisteredAction(string) (string, bool) { return "read", true }
-
-type fakeEvaluator struct {
-	decision middleware.Decision
+// allowClient is a stub Kei client that allows every tool call, for tests
+// that must not touch a real kei-proxy.
+func allowClient() *stubKeiClient {
+	return &stubKeiClient{response: map[string]any{"decision": "allow", "policy_id": "stub-allow"}}
 }
 
-func (f *fakeEvaluator) Evaluate(string, map[string]any, middleware.CallerContext) middleware.Decision {
-	return f.decision
-}
-
-func allowEvaluator() *fakeEvaluator {
-	return &fakeEvaluator{decision: middleware.Decision{Action: middleware.ActionAllow, Rule: "test-allow"}}
-}
-
-func newTestAgent(t *testing.T, backend *scriptedBackend, policy middleware.PolicyEvaluator, tool tools.Tool) *Agent {
+func newTestAgent(t *testing.T, backend *scriptedBackend, client evaluator.Client, tool tools.Tool) *Agent {
 	t.Helper()
 	agent, err := New(Config{
-		Backend: backend,
-		Policy:  policy,
-		Tools:   []tools.Tool{tool},
-		Auditor: middleware.NewInMemoryAuditor(),
+		Backend:   backend,
+		KeiClient: client,
+		Tools:     []tools.Tool{tool},
+		Auditor:   middleware.NewInMemoryAuditor(),
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -200,26 +188,9 @@ func TestNew_logsSubprocessFallback(t *testing.T) {
 	}
 }
 
-func TestNew_warnsOnPolicyOverride(t *testing.T) {
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&buf, nil))
-	_, err := New(Config{
-		Backend: &scriptedBackend{},
-		Policy:  allowEvaluator(),
-		Tools:   []tools.Tool{&fakeTool{name: "web_search"}},
-		Logger:  logger,
-	})
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if !strings.Contains(buf.String(), "overrides the Kei proxy evaluator") {
-		t.Errorf("startup log = %q, want the policy override warning", buf.String())
-	}
-}
-
 func TestChat_plainReply(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "hello there"}}}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
+	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -245,7 +216,7 @@ func TestChat_plainReply(t *testing.T) {
 
 func TestChat_historyIsPassed(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "again"}}}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
+	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	history := []llm.Message{
 		{Role: llm.RoleUser, Content: "earlier question"},
@@ -273,7 +244,7 @@ func TestChat_toolCallAllowed(t *testing.T) {
 		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go 1.27"}}}},
 		{Content: "Go 1.27 shipped last month."},
 	}}
-	agent := newTestAgent(t, backend, allowEvaluator(), tool)
+	agent := newTestAgent(t, backend, allowClient(), tool)
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -314,10 +285,10 @@ func TestChat_keiAllowPath(t *testing.T) {
 	// must actually run, not just be fed a denial.
 	stub := &stubKeiClient{response: map[string]any{"decision": "allow", "policy_id": "stub-allow"}}
 	agent, err := New(Config{
-		Backend: backend,
-		Policy:  evaluator.NewKeiProxyEvaluator(stub, evaluator.WithToolRegistry(stubRegistrations{})),
-		Tools:   []tools.Tool{tool},
-		Auditor: middleware.NewInMemoryAuditor(),
+		Backend:   backend,
+		KeiClient: stub,
+		Tools:     []tools.Tool{tool},
+		Auditor:   middleware.NewInMemoryAuditor(),
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -362,12 +333,12 @@ func TestChat_callerFromConfig(t *testing.T) {
 	}}
 	stub := &stubKeiClient{response: map[string]any{"decision": "allow"}}
 	agent, err := New(Config{
-		Backend: backend,
-		Policy:  evaluator.NewKeiProxyEvaluator(stub, evaluator.WithToolRegistry(stubRegistrations{})),
-		Tools:   []tools.Tool{&fakeTool{name: "web_search"}},
-		Subject: "pedro-twitch",
-		Source:  "twitch",
-		Auditor: middleware.NewInMemoryAuditor(),
+		Backend:   backend,
+		KeiClient: stub,
+		Tools:     []tools.Tool{&fakeTool{name: "web_search"}},
+		Subject:   "pedro-twitch",
+		Source:    "twitch",
+		Auditor:   middleware.NewInMemoryAuditor(),
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -405,7 +376,7 @@ func TestChat_subjectDefaultsToPrincipal(t *testing.T) {
 	stub := &stubKeiClient{response: map[string]any{"decision": "allow"}}
 	agent, err := New(Config{
 		Backend:          backend,
-		Policy:           evaluator.NewKeiProxyEvaluator(stub, evaluator.WithToolRegistry(stubRegistrations{})),
+		KeiClient:        stub,
 		Tools:            []tools.Tool{&fakeTool{name: "web_search"}},
 		ServicePrincipal: "pedro-sp",
 		Auditor:          middleware.NewInMemoryAuditor(),
@@ -438,10 +409,10 @@ func TestNew_subjectFromPrincipalEnv(t *testing.T) {
 	}}
 	stub := &stubKeiClient{response: map[string]any{"decision": "allow"}}
 	agent, err := New(Config{
-		Backend: backend,
-		Policy:  evaluator.NewKeiProxyEvaluator(stub, evaluator.WithToolRegistry(stubRegistrations{})),
-		Tools:   []tools.Tool{&fakeTool{name: "web_search"}},
-		Auditor: middleware.NewInMemoryAuditor(),
+		Backend:   backend,
+		KeiClient: stub,
+		Tools:     []tools.Tool{&fakeTool{name: "web_search"}},
+		Auditor:   middleware.NewInMemoryAuditor(),
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -465,7 +436,7 @@ func TestChat_reasoningStripped(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "<thinking>let me think about this</thinking>\nhello there"},
 	}}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
+	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -486,7 +457,7 @@ func TestChat_reasoningCloseTagOnly(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "let me think about this\n</think>\nhello there"},
 	}}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
+	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -504,7 +475,7 @@ func TestChat_reasoningParseFailure(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "<thinking>never closed"},
 	}}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
+	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	_, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -517,7 +488,7 @@ func TestChat_reasoningParseFailure(t *testing.T) {
 
 func TestChat_backendError(t *testing.T) {
 	backend := &scriptedBackend{err: errors.New("llm down")}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
+	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	_, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -534,7 +505,7 @@ func TestChat_toolDenied(t *testing.T) {
 		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
 		{Content: "I could not look that up right now."},
 	}}
-	denier := &fakeEvaluator{decision: middleware.Decision{Action: middleware.ActionDeny, Reason: "no permit"}}
+	denier := &stubKeiClient{response: map[string]any{"decision": "deny", "reason": "no permit"}}
 	agent := newTestAgent(t, backend, denier, tool)
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
@@ -676,7 +647,7 @@ func TestChat_iterationLimit(t *testing.T) {
 	}}
 	agent, err := New(Config{
 		Backend:       backend,
-		Policy:        allowEvaluator(),
+		KeiClient:     allowClient(),
 		Tools:         []tools.Tool{tool},
 		MaxIterations: 2,
 		Auditor:       middleware.NewInMemoryAuditor(),
@@ -703,7 +674,7 @@ func TestChat_turnTimeout(t *testing.T) {
 	backend := &blockingBackend{}
 	agent, err := New(Config{
 		Backend:     backend,
-		Policy:      allowEvaluator(),
+		KeiClient:   allowClient(),
 		Tools:       []tools.Tool{&fakeTool{name: "web_search"}},
 		TurnTimeout: 50 * time.Millisecond,
 	})

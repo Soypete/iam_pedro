@@ -89,9 +89,10 @@ type Config struct {
 	// Backend, when set, is used as-is instead of building one from
 	// ModelEndpoint and ModelName. Intended for tests.
 	Backend llm.Backend
-	// Policy, when set, is used as-is instead of the Kei proxy evaluator.
-	// Intended for tests.
-	Policy middleware.PolicyEvaluator
+	// KeiClient, when set, is used as-is as the Kei authorization client.
+	// Intended for tests: the real registry and Kei proxy evaluator are
+	// still built, so the trusted-registry check still applies.
+	KeiClient evaluator.Client
 }
 
 // Agent is Pedro's agent stack: a backend, an inference executor, and an
@@ -179,10 +180,9 @@ func New(cfg Config) (*Agent, error) {
 		registry.Register(t)
 	}
 
-	var policy middleware.PolicyEvaluator
-	if cfg.Policy != nil {
-		cfg.Logger.Warn("pedro: Config.Policy overrides the Kei proxy evaluator; tool calls are not authorized by Kei")
-		policy = cfg.Policy
+	var client evaluator.Client
+	if cfg.KeiClient != nil {
+		client = cfg.KeiClient
 	} else {
 		var principal *runtimesocket.ServicePrincipalIdentity
 		if servicePrincipal != "" {
@@ -206,10 +206,13 @@ func New(cfg Config) (*Agent, error) {
 		default:
 			cfg.Logger.Warn("pedro: kei authorization via the deprecated kei-proxy subprocess; run the kei-proxy daemon and set KEI_RUNTIME_SOCKET_PATH")
 		}
-		policy = evaluator.NewKeiProxyEvaluator(authClient,
-			evaluator.WithToolRegistry(registry),
-			evaluator.WithLogger(cfg.Logger))
+		client = authClient
 	}
+	// Every tool call is authorized by Kei, in tests and in production;
+	// the only seam is the client.
+	policy := evaluator.NewKeiProxyEvaluator(client,
+		evaluator.WithToolRegistry(registry),
+		evaluator.WithLogger(cfg.Logger))
 
 	auditor := cfg.Auditor
 	if auditor == nil {

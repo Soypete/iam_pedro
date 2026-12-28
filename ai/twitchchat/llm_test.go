@@ -11,8 +11,8 @@ import (
 	"github.com/Soypete/twitch-llm-bot/metrics"
 	"github.com/Soypete/twitch-llm-bot/types"
 	"github.com/google/uuid"
+	"github.com/haikeilabs/agentware/go/kei/evaluator"
 	"github.com/haikeilabs/agentware/go/llm"
-	"github.com/haikeilabs/agentware/go/middleware"
 	"github.com/haikeilabs/agentware/go/tools"
 )
 
@@ -41,10 +41,12 @@ func (b *scriptedBackend) SupportsNativeToolCalling() bool { return true }
 func (b *scriptedBackend) ModelName() string               { return "test-model" }
 func (b *scriptedBackend) ContextWindowSize() int          { return 0 }
 
-type allowPolicy struct{}
+// allowKeiClient is a stub Kei client that allows every tool call, so these
+// tests never touch a real kei-proxy.
+type allowKeiClient struct{}
 
-func (allowPolicy) Evaluate(string, map[string]any, middleware.CallerContext) middleware.Decision {
-	return middleware.Decision{Action: middleware.ActionAllow, Rule: "test-allow"}
+func (allowKeiClient) Authorize(context.Context, evaluator.AuthorizeRequest) (map[string]any, error) {
+	return map[string]any{"decision": "allow", "policy_id": "stub-allow"}, nil
 }
 
 type stubTool struct{}
@@ -58,9 +60,9 @@ func (stubTool) Execute(context.Context, map[string]any) (*tools.Result, error) 
 func newTestClient(t *testing.T, backend *scriptedBackend) *Client {
 	t.Helper()
 	agent, err := pedro.New(pedro.Config{
-		Backend: backend,
-		Policy:  allowPolicy{},
-		Tools:   []tools.Tool{stubTool{}},
+		Backend:   backend,
+		KeiClient: allowKeiClient{},
+		Tools:     []tools.Tool{stubTool{}},
 	})
 	if err != nil {
 		t.Fatalf("pedro.New() error = %v", err)
@@ -141,7 +143,7 @@ func TestSingleMessageResponse_iterationLimitApology(t *testing.T) {
 	}}
 	agent, err := pedro.New(pedro.Config{
 		Backend:       backend,
-		Policy:        allowPolicy{},
+		KeiClient:     allowKeiClient{},
 		Tools:         []tools.Tool{stubTool{}},
 		MaxIterations: 2,
 	})
