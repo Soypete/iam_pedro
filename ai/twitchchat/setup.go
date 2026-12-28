@@ -50,6 +50,9 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 		ModelEndpoint: llmPath,
 		ModelName:     modelName,
 		Tools:         []tools.Tool{pedro.NewWebSearchTool(duckduckgo.NewClient())},
+		// Pedro's Kei subject is his service principal (from the
+		// environment) when configured; the viewer is never the caller.
+		Source: "twitch",
 		// Twitch chat answers must stay fast: one tool round (a web
 		// search) plus the final reply, then stop.
 		MaxIterations: 2,

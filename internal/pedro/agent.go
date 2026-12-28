@@ -55,6 +55,10 @@ type Config struct {
 	// as. Empty means the KEI_SERVICE_PRINCIPAL_NAME environment variable.
 	// A service principal requires a socket.
 	ServicePrincipal string
+	// Subject is Pedro's Kei identity for policy and audit (typically the
+	// service principal name). Empty means the service principal name when
+	// one is configured, else "pedro".
+	Subject string
 	// Source is the harness source recorded on audit records.
 	// Defaults to "twitch".
 	Source string
@@ -89,6 +93,8 @@ type Agent struct {
 	exec        executor.Executor
 	toolClient  *middleware.AuditedToolClient
 	reasoning   *reasoning.Adapter
+	subject     string
+	source      string
 	turnTimeout time.Duration
 	logger      *slog.Logger
 }
@@ -110,6 +116,14 @@ func New(cfg Config) (*Agent, error) {
 	turnTimeout := cfg.TurnTimeout
 	if turnTimeout <= 0 {
 		turnTimeout = DefaultTurnTimeout
+	}
+	subject := cfg.Subject
+	if subject == "" {
+		if cfg.ServicePrincipal != "" {
+			subject = cfg.ServicePrincipal
+		} else {
+			subject = "pedro"
+		}
 	}
 
 	var backend llm.Backend
@@ -187,12 +201,16 @@ func New(cfg Config) (*Agent, error) {
 		exec:        exec,
 		toolClient:  toolClient,
 		reasoning:   reasoning.New(),
+		subject:     subject,
+		source:      source,
 		turnTimeout: turnTimeout,
 		logger:      cfg.Logger,
 	}, nil
 }
 
-// ChatRequest is one chat turn for the agent.
+// ChatRequest is one chat turn for the agent. Pedro's Kei identity (the
+// subject and source) comes from the agent's Config, never from the
+// request: the viewer is metadata, not the caller.
 type ChatRequest struct {
 	// SystemPrompt is Pedro's system prompt for this turn.
 	SystemPrompt string
@@ -200,8 +218,11 @@ type ChatRequest struct {
 	UserMessage string
 	// History is the prior conversation (user and assistant messages).
 	History []llm.Message
-	// Caller identifies the caller for policy and audit.
-	Caller middleware.CallerContext
+	// SessionID identifies this turn for policy and audit correlation.
+	SessionID string
+	// Viewer is the chat viewer who sent the message; recorded as audit
+	// metadata only.
+	Viewer string
 }
 
 // Chat runs the inference loop for one turn and returns the model's final
@@ -211,11 +232,24 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.turnTimeout)
 	defer cancel()
 
+	// Pedro's Kei identity is the subject from Config; the viewer is
+	// metadata only, so a chat viewer can never become the caller.
+	var metadata map[string]string
+	if req.Viewer != "" {
+		metadata = map[string]string{"viewer": req.Viewer}
+	}
+	caller := middleware.CallerContext{
+		UserID:    a.subject,
+		Source:    a.source,
+		SessionID: req.SessionID,
+		Metadata:  metadata,
+	}
+
 	result, err := a.exec.Execute(ctx, executor.ExecuteRequest{
 		SystemPrompt: req.SystemPrompt,
 		UserMessage:  req.UserMessage,
 		History:      req.History,
-		CallerCtx:    req.Caller,
+		CallerCtx:    caller,
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {

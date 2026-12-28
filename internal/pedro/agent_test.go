@@ -224,7 +224,8 @@ func TestChat_toolCallAllowed(t *testing.T) {
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
 		UserMessage:  "viewer: what is new in go?",
-		Caller:       middleware.CallerContext{UserID: "pedro-twitch", Source: "twitch", SessionID: "msg-1"},
+		SessionID:    "msg-1",
+		Viewer:       "viewer",
 	})
 	if err != nil {
 		t.Fatalf("Chat() error = %v", err)
@@ -297,6 +298,79 @@ func TestChat_keiAllowPath(t *testing.T) {
 	}
 	if records[0].Decision != string(middleware.ActionAllow) {
 		t.Errorf("audit decision = %q, want allow", records[0].Decision)
+	}
+}
+
+func TestChat_callerFromConfig(t *testing.T) {
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
+		{Content: "ok"},
+	}}
+	stub := &stubKeiClient{response: map[string]any{"decision": "allow"}}
+	agent, err := New(Config{
+		Backend: backend,
+		Policy:  evaluator.NewKeiProxyEvaluator(stub, evaluator.WithToolRegistry(stubRegistrations{})),
+		Tools:   []tools.Tool{&fakeTool{name: "web_search"}},
+		Subject: "pedro-twitch",
+		Source:  "twitch",
+		Auditor: middleware.NewInMemoryAuditor(),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	if _, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+		SessionID:    "sess-1",
+		Viewer:       "alice",
+	}); err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if len(stub.requests) != 1 {
+		t.Fatalf("authorize calls = %d, want 1", len(stub.requests))
+	}
+	req := stub.requests[0]
+	// Pedro's Kei identity comes from Config, never from the request.
+	if req.UserID != "pedro-twitch" {
+		t.Errorf("authorize user = %q, want pedro-twitch (from Config.Subject)", req.UserID)
+	}
+	if req.InvokingSubject != "pedro-twitch" {
+		t.Errorf("invoking subject = %q, want pedro-twitch", req.InvokingSubject)
+	}
+	if req.Framework != "twitch" {
+		t.Errorf("framework = %q, want twitch (from Config.Source)", req.Framework)
+	}
+}
+
+func TestChat_subjectDefaultsToPrincipal(t *testing.T) {
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
+		{Content: "ok"},
+	}}
+	stub := &stubKeiClient{response: map[string]any{"decision": "allow"}}
+	agent, err := New(Config{
+		Backend:          backend,
+		Policy:           evaluator.NewKeiProxyEvaluator(stub, evaluator.WithToolRegistry(stubRegistrations{})),
+		Tools:            []tools.Tool{&fakeTool{name: "web_search"}},
+		ServicePrincipal: "pedro-sp",
+		Auditor:          middleware.NewInMemoryAuditor(),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	if _, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	}); err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if len(stub.requests) != 1 {
+		t.Fatalf("authorize calls = %d, want 1", len(stub.requests))
+	}
+	if got := stub.requests[0].UserID; got != "pedro-sp" {
+		t.Errorf("authorize user = %q, want pedro-sp (the service principal)", got)
 	}
 }
 
@@ -393,6 +467,9 @@ func TestChat_keiUnreachable(t *testing.T) {
 		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
 		{Content: "Sorry, I cannot check that right now."},
 	}}
+	// A token must be present so the failure is the missing socket itself
+	// (proxy_unavailable/proxy_error), not a missing_token refusal.
+	t.Setenv("KEI_RUNTIME_TOKEN", "test-token")
 	// Real Kei proxy evaluator pointed at a socket that does not exist:
 	// every authorize call fails closed.
 	agent, err := New(Config{

@@ -12,7 +12,6 @@ import (
 	"github.com/Soypete/twitch-llm-bot/types"
 	"github.com/google/uuid"
 	"github.com/haikeilabs/agentware/go/llm"
-	"github.com/haikeilabs/agentware/go/middleware"
 )
 
 const (
@@ -44,20 +43,14 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 		c.logger.Debug("using stream context enhanced prompt", "streamConfig", c.streamConfig)
 	}
 
-	// The viewer's name is context only; Pedro's Kei identity is the
-	// service principal (or the bot itself), never the viewer.
-	caller := middleware.CallerContext{
-		UserID:    "pedro-twitch",
-		Source:    "twitch",
-		SessionID: messageID.String(),
-		Metadata:  map[string]string{"viewer": msg.Username},
-	}
-
+	// Pedro's Kei identity (subject and source) comes from the agent's
+	// config; the viewer is audit metadata only, never the caller.
 	text, err := c.agent.Chat(ctx, pedro.ChatRequest{
 		SystemPrompt: systemPrompt,
 		UserMessage:  userMessage,
 		History:      c.chatHistory,
-		Caller:       caller,
+		SessionID:    messageID.String(),
+		Viewer:       msg.Username,
 	})
 	if err != nil {
 		// A turn that fails in a way the viewer caused or that is merely
