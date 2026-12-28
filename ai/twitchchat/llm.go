@@ -23,10 +23,21 @@ const (
 // appendHistory adds messages to the rolling chat history, keeping only the
 // most recent maxHistoryMessages entries.
 func (c *Client) appendHistory(msgs ...llm.Message) {
+	c.historyMu.Lock()
+	defer c.historyMu.Unlock()
 	c.chatHistory = append(c.chatHistory, msgs...)
 	if len(c.chatHistory) > maxHistoryMessages {
 		c.chatHistory = c.chatHistory[len(c.chatHistory)-maxHistoryMessages:]
 	}
+}
+
+// snapshotHistory returns a copy of the rolling chat history.
+func (c *Client) snapshotHistory() []llm.Message {
+	c.historyMu.Lock()
+	defer c.historyMu.Unlock()
+	history := make([]llm.Message, len(c.chatHistory))
+	copy(history, c.chatHistory)
+	return history
 }
 
 // SingleMessageResponse is a response from the LLM model to a single message, but to work it needs to have context of chat history
@@ -49,7 +60,7 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 	text, err := c.agent.Chat(ctx, pedro.ChatRequest{
 		SystemPrompt: systemPrompt,
 		UserMessage:  userMessage,
-		History:      c.chatHistory,
+		History:      c.snapshotHistory(),
 		SessionID:    messageID.String(),
 		Viewer:       msg.Username,
 	})

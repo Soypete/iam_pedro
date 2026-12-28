@@ -3,9 +3,12 @@ package twitchirc
 import (
 	"context"
 	"reflect"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Soypete/twitch-llm-bot/logging"
+	"github.com/Soypete/twitch-llm-bot/metrics"
 	types "github.com/Soypete/twitch-llm-bot/types"
 	v2 "github.com/gempir/go-twitch-irc/v2"
 	"github.com/google/uuid"
@@ -98,11 +101,11 @@ func Test_needsResponseChat(t *testing.T) {
 }
 
 type fakeChatter struct {
-	calls int
+	calls int64
 }
 
 func (f *fakeChatter) SingleMessageResponse(ctx context.Context, msg types.TwitchMessage, messageID uuid.UUID) (types.TwitchMessage, error) {
-	f.calls++
+	atomic.AddInt64(&f.calls, 1)
 	return types.TwitchMessage{
 		Username: "Pedro",
 		Text:     "hi",
@@ -110,17 +113,17 @@ func (f *fakeChatter) SingleMessageResponse(ctx context.Context, msg types.Twitc
 }
 
 type fakeChatResponseWriter struct {
-	insertMessageCalls  int
-	insertResponseCalls int
+	insertMessageCalls  int64
+	insertResponseCalls int64
 }
 
 func (f *fakeChatResponseWriter) InsertMessage(ctx context.Context, msg types.TwitchMessage) (uuid.UUID, error) {
-	f.insertMessageCalls++
+	atomic.AddInt64(&f.insertMessageCalls, 1)
 	return uuid.New(), nil
 }
 
 func (f *fakeChatResponseWriter) InsertResponse(ctx context.Context, resp types.TwitchMessage, modelName string) error {
-	f.insertResponseCalls++
+	atomic.AddInt64(&f.insertResponseCalls, 1)
 	return nil
 }
 
@@ -170,23 +173,119 @@ func TestHandleChat_RepliesOnlyWhenMentioned(t *testing.T) {
 				modelName:       "test",
 				logger:          logging.Default(),
 				asyncResponseCh: make(chan types.TwitchMessage, 1),
+				chatTurnCh:      make(chan types.TwitchMessage, 8),
 				Client:          v2.NewClient("test", "oauth:test"),
 			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go irc.handleChatTurns(ctx)
 
-			irc.HandleChat(context.Background(), v2.PrivateMessage{
+			irc.HandleChat(ctx, v2.PrivateMessage{
 				User:    v2.User{DisplayName: tt.displayName},
 				Message: tt.message,
 			})
 
-			if got := fakeLLM.calls; got != tt.wantLLMCalls {
-				t.Errorf("SingleMessageResponse calls = %d, want %d", got, tt.wantLLMCalls)
-			}
-			if got := fakeDB.insertMessageCalls; got != tt.wantInsertMsg {
-				t.Errorf("InsertMessage calls = %d, want %d", got, tt.wantInsertMsg)
-			}
-			if got := fakeDB.insertResponseCalls; got != tt.wantInsertResp {
-				t.Errorf("InsertResponse calls = %d, want %d", got, tt.wantInsertResp)
-			}
+			waitForTurn(t, 2*time.Second, func() bool {
+				return atomic.LoadInt64(&fakeLLM.calls) == int64(tt.wantLLMCalls) &&
+					atomic.LoadInt64(&fakeDB.insertMessageCalls) == int64(tt.wantInsertMsg) &&
+					atomic.LoadInt64(&fakeDB.insertResponseCalls) == int64(tt.wantInsertResp)
+			})
 		})
+	}
+}
+
+// waitFor polls cond until it is true or the timeout elapses.
+func waitForTurn(t *testing.T, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("condition not met within %v", timeout)
+}
+
+type slowChatter struct {
+	release chan struct{}
+	done    chan struct{}
+}
+
+func (s *slowChatter) SingleMessageResponse(ctx context.Context, msg types.TwitchMessage, messageID uuid.UUID) (types.TwitchMessage, error) {
+	<-s.release
+	close(s.done)
+	return types.TwitchMessage{Username: "Pedro", Text: "hi"}, nil
+}
+
+func TestHandleChat_returnsBeforeTurnFinishes(t *testing.T) {
+	release := make(chan struct{})
+	slow := &slowChatter{release: release, done: make(chan struct{})}
+	irc := &IRC{
+		db:         &fakeChatResponseWriter{},
+		llm:        slow,
+		modelName:  "test",
+		logger:     logging.Default(),
+		chatTurnCh: make(chan types.TwitchMessage, 8),
+		Client:     v2.NewClient("test", "oauth:test"),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go irc.handleChatTurns(ctx)
+
+	// HandleChat must enqueue and return while the slow turn is still
+	// running in the worker.
+	irc.HandleChat(ctx, v2.PrivateMessage{
+		User:    v2.User{DisplayName: "viewer"},
+		Message: "hey pedro",
+	})
+	select {
+	case <-slow.done:
+		t.Fatal("the turn finished before HandleChat was even called back; the turn is not off the callback")
+	default:
+	}
+
+	close(release)
+	waitForTurn(t, 2*time.Second, func() bool {
+		select {
+		case <-slow.done:
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+func TestHandleChat_dropsWhenQueueFull(t *testing.T) {
+	before := metrics.TwitchChatTurnDroppedCount.Value()
+	irc := &IRC{
+		db:         &fakeChatResponseWriter{},
+		llm:        &fakeChatter{},
+		modelName:  "test",
+		logger:     logging.Default(),
+		chatTurnCh: make(chan types.TwitchMessage, 8),
+		Client:     v2.NewClient("test", "oauth:test"),
+	}
+	// Fill the queue with no worker draining it.
+	for i := 0; i < cap(irc.chatTurnCh); i++ {
+		irc.chatTurnCh <- types.TwitchMessage{Username: "viewer", Text: "pedro"}
+	}
+
+	// The next mention must be dropped, not block the callback.
+	done := make(chan struct{})
+	go func() {
+		irc.HandleChat(context.Background(), v2.PrivateMessage{
+			User:    v2.User{DisplayName: "viewer"},
+			Message: "pedro",
+		})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("HandleChat blocked on a full queue")
+	}
+	if got := metrics.TwitchChatTurnDroppedCount.Value(); got != before+1 {
+		t.Errorf("TwitchChatTurnDroppedCount = %d, want %d", got, before+1)
 	}
 }

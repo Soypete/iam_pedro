@@ -4,6 +4,7 @@ package twitchchat
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/Soypete/twitch-llm-bot/ai"
 	"github.com/Soypete/twitch-llm-bot/duckduckgo"
@@ -17,6 +18,7 @@ import (
 type Client struct {
 	agent          *pedro.Agent
 	chatHistory    []llm.Message
+	historyMu      sync.Mutex // guards chatHistory
 	modelName      string
 	logger         *logging.Logger
 	streamConfig   string

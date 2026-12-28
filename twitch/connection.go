@@ -49,6 +49,7 @@ type IRC struct {
 	handlerOnce              sync.Once
 	logger                   *logging.Logger
 	asyncResponseCh          chan types.TwitchMessage
+	chatTurnCh               chan types.TwitchMessage
 
 	// Moderation system
 	modMonitor    *moderation.Monitor
@@ -83,6 +84,7 @@ func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName 
 		modelName:       modelName,
 		logger:          logger,
 		asyncResponseCh: make(chan types.TwitchMessage, 10),
+		chatTurnCh:      make(chan types.TwitchMessage, 8),
 		modConfig:       modConfig,
 	}
 
@@ -268,14 +270,18 @@ func (irc *IRC) ConnectIRC(ctx context.Context, wg *sync.WaitGroup) error {
 
 	c.Say(peteTwitchChannel, "Hello, my name is Pedro_el_asistente I am here to help you.")
 
-	// Start async response handler
+	// Start the chat turn worker (turns run off the IRC callback) and the
+	// async response handler
+	go irc.handleChatTurns(ctx)
 	go irc.handleAsyncResponses(ctx)
 
 	irc.Client = c
 	return nil
 }
 
-// handleAsyncResponses listens for async responses (like web search results and FAQ matches) and sends them to chat
+// handleAsyncResponses listens for async responses (FAQ matches) and sends
+// them to chat. Web search results no longer flow through here: they run
+// inside the agent loop of a chat turn.
 func (irc *IRC) handleAsyncResponses(ctx context.Context) {
 	for {
 		select {
