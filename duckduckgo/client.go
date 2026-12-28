@@ -1,6 +1,7 @@
 package duckduckgo
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,7 +25,7 @@ type Response struct {
 	ImageHeight    any             `json:"ImageHeight,omitempty"` // types seem to vary
 	ImageIsLogo    any             `json:"ImageIsLogo,omitempty"` // types seem to vary
 	ImageWidth     any             `json:"ImageWidth,omitempty"`  // types seem to vary
-	Infobox        any                 `json:"Infobox,omitempty"`     // this is a string or an object, we are not going to use it in search
+	Infobox        any             `json:"Infobox,omitempty"`     // this is a string or an object, we are not going to use it in search
 	RelatedTopics  []RelatedTopic  `json:"RelatedTopics,omitempty"`
 	Results        []Result        `json:"Results,omitempty"`
 	Type           string          `json:"Type,omitempty"`
@@ -79,7 +80,7 @@ func NewClient() *Client {
 }
 
 // Search calls duckduckgo api and return the json as a an unmasharlled []byte.
-func (c *Client) Search(query string) ([]byte, error) {
+func (c *Client) Search(ctx context.Context, query string) ([]byte, error) {
 	if query == "" {
 		return nil, fmt.Errorf("query cannot be empty")
 	}
@@ -97,7 +98,7 @@ func (c *Client) Search(query string) ([]byte, error) {
 
 	u.RawQuery = params.Encode()
 
-	req, err := http.NewRequest("GET", u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -112,7 +113,7 @@ func (c *Client) Search(query string) ([]byte, error) {
 		_ = resp.Body.Close()
 	}()
 
-	if resp.StatusCode >=300 {
+	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("API returned status %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(resp.Body)

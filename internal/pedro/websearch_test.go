@@ -2,9 +2,13 @@ package pedro
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/Soypete/twitch-llm-bot/duckduckgo"
 	"github.com/Soypete/twitch-llm-bot/metrics"
 )
 
@@ -14,7 +18,7 @@ type fakeSearcher struct {
 	queries []string
 }
 
-func (f *fakeSearcher) Search(query string) ([]byte, error) {
+func (f *fakeSearcher) Search(_ context.Context, query string) ([]byte, error) {
 	f.queries = append(f.queries, query)
 	return f.result, f.err
 }
@@ -129,12 +133,50 @@ func TestWebSearchTool_execute_searchError(t *testing.T) {
 }
 
 func TestWebSearchTool_execute_resultCapped(t *testing.T) {
+	// A JSON payload whose extracted text fields exceed the cap. The cap is
+	// applied per field by runes, and the output must stay valid JSON and
+	// valid UTF-8.
+	long := strings.Repeat("é", 600)
+	payload := `{"Heading":"Go","Results":[{"FirstURL":"` + long + `","Result":"` + long + `","Text":"` + long + `"}]}`
+	tool := NewWebSearchTool(&fakeSearcher{result: []byte(payload)})
+	tool.MaxResultRunes = 100
+
+	res, err := tool.Execute(context.Background(), map[string]any{"query": "go"})
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("Execute() success = false")
+	}
+	if !utf8.ValidString(res.Output) {
+		t.Error("output is not valid UTF-8")
+	}
+	var back duckduckgo.Response
+	if err := json.Unmarshal([]byte(res.Output), &back); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	if len(back.Results) != 1 {
+		t.Fatalf("results = %d, want 1", len(back.Results))
+	}
+	for name, got := range map[string]string{
+		"Text":     back.Results[0].Text,
+		"Result":   back.Results[0].Result,
+		"FirstURL": back.Results[0].FirstURL,
+	} {
+		if runes := len([]rune(got)); runes != 100 {
+			t.Errorf("%s runes = %d, want 100", name, runes)
+		}
+	}
+}
+
+func TestWebSearchTool_execute_resultCappedNonJSON(t *testing.T) {
+	// A payload that is not JSON is capped as a plain rune string.
 	big := make([]byte, 10_000)
 	for i := range big {
 		big[i] = 'a'
 	}
 	tool := NewWebSearchTool(&fakeSearcher{result: big})
-	tool.MaxResultBytes = 100
+	tool.MaxResultRunes = 100
 
 	res, err := tool.Execute(context.Background(), map[string]any{"query": "go"})
 	if err != nil {
@@ -149,7 +191,7 @@ func TestWebSearchTool_execute_resultCapped(t *testing.T) {
 }
 
 func TestWebSearchTool_execute_noSearcher(t *testing.T) {
-	tool := &WebSearchTool{MaxResultBytes: DefaultWebSearchResultBytes}
+	tool := &WebSearchTool{MaxResultRunes: DefaultWebSearchResultRunes}
 
 	res, err := tool.Execute(context.Background(), map[string]any{"query": "go"})
 	if err != nil {

@@ -1,6 +1,7 @@
 package duckduckgo
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -48,7 +49,7 @@ func TestSearch(t *testing.T) {
 		HTTPClient: &http.Client{},
 	}
 
-	responseBytes, err := client.Search("golang")
+	responseBytes, err := client.Search(context.Background(), "golang")
 	if err != nil {
 		t.Fatalf("Search() returned error: %v", err)
 	}
@@ -68,7 +69,7 @@ func TestSearch(t *testing.T) {
 
 func TestSearchEmptyQuery(t *testing.T) {
 	client := NewClient()
-	_, err := client.Search("")
+	_, err := client.Search(context.Background(), "")
 	if err == nil {
 		t.Error("Expected error for empty query, got nil")
 	}
@@ -126,7 +127,7 @@ func TestSearchHTTPError(t *testing.T) {
 		HTTPClient: &http.Client{},
 	}
 
-	_, err := client.Search("test")
+	_, err := client.Search(context.Background(), "test")
 	if err == nil {
 		t.Error("Expected error for HTTP 500, got nil")
 	}
@@ -147,7 +148,7 @@ func TestSearchInvalidJSON(t *testing.T) {
 	}
 
 	// Search returns raw bytes, so invalid JSON is not an error for this method
-	response, err := client.Search("test")
+	response, err := client.Search(context.Background(), "test")
 	if err != nil {
 		t.Errorf("Search() should not error on invalid JSON, got: %v", err)
 	}

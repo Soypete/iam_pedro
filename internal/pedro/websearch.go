@@ -2,8 +2,10 @@ package pedro
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
+	"github.com/Soypete/twitch-llm-bot/duckduckgo"
 	"github.com/Soypete/twitch-llm-bot/metrics"
 	"github.com/haikeilabs/agentware/go/tools"
 )
@@ -18,26 +20,26 @@ const WebSearchToolName = "web_search"
 // KeiScope maps the two.
 const WebSearchKeiName = "web.search"
 
-// DefaultWebSearchResultBytes caps how much search result payload is fed
-// back to the model.
-const DefaultWebSearchResultBytes = 4096
+// DefaultWebSearchResultRunes caps how much search result text is fed back
+// to the model, per extracted field.
+const DefaultWebSearchResultRunes = 4096
 
 // Searcher performs a web search and returns the raw result payload.
 // duckduckgo.Client satisfies this.
 type Searcher interface {
-	Search(query string) ([]byte, error)
+	Search(ctx context.Context, query string) ([]byte, error)
 }
 
 // WebSearchTool searches the web for current information. It is read-only:
 // it only queries the search API and returns the result to the model.
 type WebSearchTool struct {
 	Searcher       Searcher
-	MaxResultBytes int
+	MaxResultRunes int
 }
 
 // NewWebSearchTool creates a WebSearchTool backed by searcher.
 func NewWebSearchTool(searcher Searcher) *WebSearchTool {
-	return &WebSearchTool{Searcher: searcher, MaxResultBytes: DefaultWebSearchResultBytes}
+	return &WebSearchTool{Searcher: searcher, MaxResultRunes: DefaultWebSearchResultRunes}
 }
 
 // Name returns the tool name.
@@ -75,10 +77,10 @@ func (t *WebSearchTool) KeiScope() tools.KeiScope {
 	}
 }
 
-// Execute runs the web search and returns the result payload, capped at
-// MaxResultBytes. Failures are returned as unsuccessful results so the
-// model can tell the user, not as hard errors.
-func (t *WebSearchTool) Execute(_ context.Context, args map[string]any) (*tools.Result, error) {
+// Execute runs the web search and returns the result payload, capped by
+// MaxResultRunes on the extracted text fields. Failures are returned as
+// unsuccessful results so the model can tell the user, not as hard errors.
+func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) (*tools.Result, error) {
 	query, _ := args["query"].(string)
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -88,15 +90,45 @@ func (t *WebSearchTool) Execute(_ context.Context, args map[string]any) (*tools.
 		return &tools.Result{Success: false, Error: "no search backend configured"}, nil
 	}
 
-	raw, err := t.Searcher.Search(query)
+	raw, err := t.Searcher.Search(ctx, query)
 	if err != nil {
 		metrics.WebSearchFailCount.Add(1)
 		return &tools.Result{Success: false, Error: "web search failed"}, nil
 	}
 	metrics.WebSearchSuccessCount.Add(1)
 
-	if cap := t.MaxResultBytes; cap > 0 && len(raw) > cap {
-		raw = raw[:cap]
+	return &tools.Result{Success: true, Output: capSearchResult(raw, t.MaxResultRunes)}, nil
+}
+
+// capSearchResult limits the search text fed to the model. It caps the
+// extracted text fields of each result (title, snippet, URL) by runes so
+// the output stays valid JSON and valid UTF-8, instead of cutting the raw
+// JSON bytes. A payload that is not JSON is capped as a plain rune string.
+func capSearchResult(raw []byte, maxRunes int) string {
+	if maxRunes <= 0 {
+		return string(raw)
 	}
-	return &tools.Result{Success: true, Output: string(raw)}, nil
+	var payload duckduckgo.Response
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return truncateRunes(string(raw), maxRunes)
+	}
+	for i := range payload.Results {
+		payload.Results[i].Text = truncateRunes(payload.Results[i].Text, maxRunes)
+		payload.Results[i].Result = truncateRunes(payload.Results[i].Result, maxRunes)
+		payload.Results[i].FirstURL = truncateRunes(payload.Results[i].FirstURL, maxRunes)
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return truncateRunes(string(raw), maxRunes)
+	}
+	return string(out)
+}
+
+// truncateRunes shortens s to at most n runes.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }
