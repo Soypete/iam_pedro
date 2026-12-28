@@ -82,7 +82,8 @@ type Config struct {
 	// as. Empty means the KEI_SERVICE_PRINCIPAL_NAME environment variable.
 	// The resolved name is used once, for both the kei-proxy socket
 	// session and the default Subject. A service principal requires a
-	// socket.
+	// socket, and KEI_SERVICE_PRINCIPAL_ID must be unset (New fails if it
+	// is set, alone or together with a name).
 	ServicePrincipal string
 	// Subject is Pedro's Kei identity for policy and audit. Empty means
 	// the resolved service principal name, else "pedro". Never set it to a
@@ -168,7 +169,7 @@ func New(cfg Config) (*Agent, error) {
 	case servicePrincipal == "" && principalID != "":
 		return nil, errors.New("pedro: " + runtimesocket.ServicePrincipalIDEnv + " alone is not enough: Pedro's subject needs a service principal name, set " + runtimesocket.ServicePrincipalNameEnv)
 	}
-	subject := cfg.Subject
+	subject := strings.TrimSpace(cfg.Subject)
 	if subject == "" {
 		if servicePrincipal != "" {
 			subject = servicePrincipal

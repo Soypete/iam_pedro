@@ -116,7 +116,7 @@ func TestSingleMessageResponse_reasoningStripped(t *testing.T) {
 }
 
 func TestSingleMessageResponse_reasoningParseFailure(t *testing.T) {
-	before := expvarInt(t, metrics.TwitchChatTurnFailureCount)
+	before := expvarInt(t, metrics.TwitchChatTurnApologyCount)
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "<thinking>never closed"}}}
 	client := newTestClient(t, backend)
 
@@ -127,13 +127,13 @@ func TestSingleMessageResponse_reasoningParseFailure(t *testing.T) {
 	if !strings.Contains(got.Text, "sorry") {
 		t.Errorf("Text = %q, want a short apology", got.Text)
 	}
-	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != before+1 {
-		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, before+1)
+	if got := expvarInt(t, metrics.TwitchChatTurnApologyCount); got != before+1 {
+		t.Errorf("TwitchChatTurnApologyCount = %d, want %d", got, before+1)
 	}
 }
 
 func TestSingleMessageResponse_emptyResponseApologyCounted(t *testing.T) {
-	before := expvarInt(t, metrics.TwitchChatTurnFailureCount)
+	before := expvarInt(t, metrics.TwitchChatTurnApologyCount)
 	beforeEmpty := expvarInt(t, metrics.EmptyLLMResponseCount)
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "   "}}}
 	client := newTestClient(t, backend)
@@ -146,8 +146,8 @@ func TestSingleMessageResponse_emptyResponseApologyCounted(t *testing.T) {
 	if got.Text != want {
 		t.Errorf("Text = %q, want %q", got.Text, want)
 	}
-	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != before+1 {
-		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, before+1)
+	if got := expvarInt(t, metrics.TwitchChatTurnApologyCount); got != before+1 {
+		t.Errorf("TwitchChatTurnApologyCount = %d, want %d", got, before+1)
 	}
 	if got := expvarInt(t, metrics.EmptyLLMResponseCount); got != beforeEmpty+1 {
 		t.Errorf("EmptyLLMResponseCount = %d, want %d", got, beforeEmpty+1)
@@ -156,7 +156,7 @@ func TestSingleMessageResponse_emptyResponseApologyCounted(t *testing.T) {
 
 func TestSingleMessageResponse_shutdownCancelIsNotAFailure(t *testing.T) {
 	beforeFailed := expvarInt(t, metrics.FailedLLMGenCount)
-	beforeTurnFail := expvarInt(t, metrics.TwitchChatTurnFailureCount)
+	beforeTurnFail := expvarInt(t, metrics.TwitchChatTurnApologyCount)
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "hello"}}}
 	client := newTestClient(t, backend)
 
@@ -171,8 +171,8 @@ func TestSingleMessageResponse_shutdownCancelIsNotAFailure(t *testing.T) {
 	if got := expvarInt(t, metrics.FailedLLMGenCount); got != beforeFailed {
 		t.Errorf("FailedLLMGenCount = %d, want %d (a shutdown is not a failure)", got, beforeFailed)
 	}
-	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != beforeTurnFail {
-		t.Errorf("TwitchChatTurnFailureCount = %d, want %d (no apology on shutdown)", got, beforeTurnFail)
+	if got := expvarInt(t, metrics.TwitchChatTurnApologyCount); got != beforeTurnFail {
+		t.Errorf("TwitchChatTurnApologyCount = %d, want %d (no apology on shutdown)", got, beforeTurnFail)
 	}
 }
 
@@ -276,7 +276,7 @@ func TestSingleMessageResponse_backendUnavailableApology(t *testing.T) {
 	// A backend outage is an infrastructure failure: it is counted as a
 	// failed LLM generation, but the viewer still gets a short apology.
 	beforeFail := expvarInt(t, metrics.FailedLLMGenCount)
-	beforeTurn := expvarInt(t, metrics.TwitchChatTurnFailureCount)
+	beforeTurn := expvarInt(t, metrics.TwitchChatTurnApologyCount)
 	backend := &scriptedBackend{err: errors.New("llm down")}
 	client := newTestClient(t, backend)
 
@@ -290,8 +290,8 @@ func TestSingleMessageResponse_backendUnavailableApology(t *testing.T) {
 	if got := expvarInt(t, metrics.FailedLLMGenCount); got != beforeFail+1 {
 		t.Errorf("FailedLLMGenCount = %d, want %d", got, beforeFail+1)
 	}
-	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != beforeTurn+1 {
-		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, beforeTurn+1)
+	if got := expvarInt(t, metrics.TwitchChatTurnApologyCount); got != beforeTurn+1 {
+		t.Errorf("TwitchChatTurnApologyCount = %d, want %d", got, beforeTurn+1)
 	}
 }
 
@@ -308,7 +308,7 @@ func TestSingleMessageResponse_malformedToolCallApology(t *testing.T) {
 	// viewer gets a short apology, counted as a turn failure, not as a
 	// failed LLM generation.
 	beforeFail := expvarInt(t, metrics.FailedLLMGenCount)
-	beforeTurn := expvarInt(t, metrics.TwitchChatTurnFailureCount)
+	beforeTurn := expvarInt(t, metrics.TwitchChatTurnApologyCount)
 	backend := &legacyBackend{&scriptedBackend{responses: []*llm.Response{{
 		Content: `[{"id":"1","name":"web_search","arguments":{not json`,
 	}}}}
@@ -324,8 +324,8 @@ func TestSingleMessageResponse_malformedToolCallApology(t *testing.T) {
 	if got := expvarInt(t, metrics.FailedLLMGenCount); got != beforeFail {
 		t.Errorf("FailedLLMGenCount = %d, want %d (unchanged)", got, beforeFail)
 	}
-	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != beforeTurn+1 {
-		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, beforeTurn+1)
+	if got := expvarInt(t, metrics.TwitchChatTurnApologyCount); got != beforeTurn+1 {
+		t.Errorf("TwitchChatTurnApologyCount = %d, want %d", got, beforeTurn+1)
 	}
 }
 

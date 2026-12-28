@@ -40,7 +40,12 @@ func (c *Client) snapshotHistory() []llm.Message {
 	return history
 }
 
-// SingleMessageResponse is a response from the LLM model to a single message, but to work it needs to have context of chat history
+// SingleMessageResponse is a response from the LLM model to a single
+// message, with the rolling chat history as context. It has three
+// outcomes: a normal reply (or a short apology for a turn failure, a
+// backend outage, or an empty response) with a nil error; the raw
+// context.Canceled error when the context is canceled during shutdown;
+// or an infrastructure error for anything else.
 func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMessage, messageID uuid.UUID) (types.TwitchMessage, error) {
 	c.logger.Debug("processing single message response", "messageID", messageID)
 
@@ -65,10 +70,9 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 		Viewer:       msg.Username,
 	})
 	if err != nil {
-		// A shutdown cancel is a normal stop, not a failure: log it
-		// quietly and count nothing.
+		// A shutdown cancel is a normal stop, not a failure: count
+		// nothing and let the caller log it.
 		if errors.Is(err, context.Canceled) {
-			c.logger.Info("chat turn canceled during shutdown", "messageID", messageID)
 			return types.TwitchMessage{}, err
 		}
 		// A backend outage is an infrastructure failure (log at Error,
@@ -77,7 +81,7 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 		if errors.Is(err, pedro.ErrBackendUnavailable) {
 			c.logger.Error("model backend unavailable, sending apology", "error", err.Error(), "messageID", messageID)
 			metrics.FailedLLMGenCount.Add(1)
-			metrics.TwitchChatTurnFailureCount.Add(1)
+			metrics.TwitchChatTurnApologyCount.Add(1)
 			return types.TwitchMessage{
 				Text: "sorry, that one got away from me soypet2ConfusedPedro",
 				UUID: messageID,
@@ -87,7 +91,7 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 		// slow gets a short apology, not silence.
 		if pedro.IsTurnFailure(err) {
 			c.logger.Warn("chat turn failed, sending apology", "error", err.Error(), "messageID", messageID)
-			metrics.TwitchChatTurnFailureCount.Add(1)
+			metrics.TwitchChatTurnApologyCount.Add(1)
 			return types.TwitchMessage{
 				Text: "sorry, that one got away from me soypet2ConfusedPedro",
 				UUID: messageID,
@@ -102,7 +106,7 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 	if prompt == "" {
 		c.logger.Warn("empty response from LLM", "messageID", messageID)
 		metrics.EmptyLLMResponseCount.Add(1)
-		metrics.TwitchChatTurnFailureCount.Add(1)
+		metrics.TwitchChatTurnApologyCount.Add(1)
 		// We are trying to tag the user to get them to try again with a better prompt.
 		return types.TwitchMessage{
 			Text: fmt.Sprintf("sorry, I cannot respond to @%s. Please try again", msg.Username),
