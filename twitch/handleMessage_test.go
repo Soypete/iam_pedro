@@ -179,7 +179,9 @@ func TestHandleChat_RepliesOnlyWhenMentioned(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			go irc.handleChatTurns(ctx)
+			if tt.wantLLMCalls > 0 {
+				go irc.handleChatTurns(ctx)
+			}
 
 			irc.HandleChat(ctx, v2.PrivateMessage{
 				User:    v2.User{DisplayName: tt.displayName},
@@ -187,7 +189,8 @@ func TestHandleChat_RepliesOnlyWhenMentioned(t *testing.T) {
 			})
 
 			if tt.wantLLMCalls == 0 {
-				// No mention (or Nightbot): nothing may have been enqueued.
+				// No mention (or Nightbot): nothing may have been
+				// enqueued. No worker is running, so this is exact.
 				if got := len(irc.chatTurnCh); got != 0 {
 					t.Errorf("chatTurnCh len = %d, want 0 (no turn enqueued)", got)
 				}
@@ -310,15 +313,16 @@ func TestHandleChatTurns_stopsOnCancelWithoutRunningQueuedTurn(t *testing.T) {
 		client:     v2.NewClient("test", "oauth:test"),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	// Enqueue and cancel BEFORE the worker starts, so the worker is
+	// deterministic: both select cases are ready, and whichever side it
+	// takes, the turn must not run.
+	irc.chatTurnCh <- types.TwitchMessage{Username: "viewer", Text: "pedro"}
+	cancel()
 	done := make(chan struct{})
 	go func() {
 		irc.handleChatTurns(ctx)
 		close(done)
 	}()
-	// A message in the queue plus a canceled context: whichever side of
-	// the select the worker takes, the turn must not run.
-	irc.chatTurnCh <- types.TwitchMessage{Username: "viewer", Text: "pedro"}
-	cancel()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
