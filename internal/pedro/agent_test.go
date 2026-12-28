@@ -1,8 +1,10 @@
 package pedro
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +162,57 @@ func TestNew_validation(t *testing.T) {
 				t.Fatalf("New() error = %v, want %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestNew_logsKeiClientSelection(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	_, err := New(Config{
+		Backend:    &scriptedBackend{},
+		SocketPath: "/nonexistent/kei-runtime.sock",
+		Tools:      []tools.Tool{&fakeTool{name: "web_search"}},
+		Logger:     logger,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if !strings.Contains(buf.String(), "runtime socket") {
+		t.Errorf("startup log = %q, want the socket client selection", buf.String())
+	}
+}
+
+func TestNew_logsSubprocessFallback(t *testing.T) {
+	t.Setenv("KEI_RUNTIME_SOCKET_PATH", "")
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	_, err := New(Config{
+		Backend: &scriptedBackend{},
+		Tools:   []tools.Tool{&fakeTool{name: "web_search"}},
+		Logger:  logger,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if !strings.Contains(buf.String(), "subprocess") {
+		t.Errorf("startup log = %q, want the subprocess fallback warning", buf.String())
+	}
+}
+
+func TestNew_warnsOnPolicyOverride(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	_, err := New(Config{
+		Backend: &scriptedBackend{},
+		Policy:  allowEvaluator(),
+		Tools:   []tools.Tool{&fakeTool{name: "web_search"}},
+		Logger:  logger,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if !strings.Contains(buf.String(), "overrides the Kei proxy evaluator") {
+		t.Errorf("startup log = %q, want the policy override warning", buf.String())
 	}
 }
 

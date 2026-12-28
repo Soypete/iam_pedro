@@ -42,10 +42,12 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 		logger.Info("appended /v1 to LLM path", "fullPath", llmPath)
 	}
 
-	// Kei configuration (kei-proxy runtime socket, service principal) is
-	// read from the environment by the agent: KEI_RUNTIME_SOCKET_PATH and
-	// KEI_SERVICE_PRINCIPAL_NAME. When kei-proxy is unreachable, tool calls
-	// are denied and Pedro still answers chat.
+	// Kei configuration is read from the environment by the agent:
+	// KEI_RUNTIME_SOCKET_PATH selects the kei-proxy runtime socket, and a
+	// service principal (KEI_SERVICE_PRINCIPAL_NAME) requires that socket
+	// to be set, or agent creation fails. Without a socket, the deprecated
+	// kei-proxy subprocess is used. When kei-proxy is unreachable at
+	// request time, tool calls are denied and Pedro still answers chat.
 	agent, err := pedro.New(pedro.Config{
 		ModelEndpoint: llmPath,
 		ModelName:     modelName,

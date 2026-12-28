@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/haikeilabs/agentware/go/executor"
@@ -161,6 +162,7 @@ func New(cfg Config) (*Agent, error) {
 
 	var policy middleware.PolicyEvaluator
 	if cfg.Policy != nil {
+		cfg.Logger.Warn("pedro: Config.Policy overrides the Kei proxy evaluator; tool calls are not authorized by Kei")
 		policy = cfg.Policy
 	} else {
 		var principal *runtimesocket.ServicePrincipalIdentity
@@ -174,6 +176,16 @@ func New(cfg Config) (*Agent, error) {
 		})
 		if err != nil {
 			return nil, fmt.Errorf("pedro: select kei authorization client: %w", err)
+		}
+		switch authClient.(type) {
+		case *runtimesocket.AuthorizationClient:
+			socketPath := cfg.SocketPath
+			if socketPath == "" {
+				socketPath = os.Getenv(runtimesocket.SocketPathEnv)
+			}
+			cfg.Logger.Info("pedro: kei authorization via kei-proxy runtime socket", "socket", socketPath)
+		default:
+			cfg.Logger.Warn("pedro: kei authorization via the deprecated kei-proxy subprocess; run the kei-proxy daemon and set KEI_RUNTIME_SOCKET_PATH")
 		}
 		policy = evaluator.NewKeiProxyEvaluator(authClient,
 			evaluator.WithToolRegistry(registry),
