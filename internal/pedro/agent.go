@@ -1,0 +1,212 @@
+// Package pedro builds Pedro's agent stack on Agentware: an LLM backend,
+// an inference executor, and an audited tool client whose policy decisions
+// are made by Kei through kei-proxy.
+package pedro
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/haikeilabs/agentware/go/executor"
+	"github.com/haikeilabs/agentware/go/kei/evaluator"
+	"github.com/haikeilabs/agentware/go/kei/runtimesocket"
+	"github.com/haikeilabs/agentware/go/llm"
+	"github.com/haikeilabs/agentware/go/middleware"
+	"github.com/haikeilabs/agentware/go/reasoning"
+	"github.com/haikeilabs/agentware/go/toolformat"
+	"github.com/haikeilabs/agentware/go/tools"
+)
+
+// ErrReasoningParse means the model output could not be parsed by the
+// reasoning adapter. Callers must not surface the raw output when this is
+// returned; they should send a short apology instead.
+var ErrReasoningParse = errors.New("pedro: could not parse model reasoning")
+
+// DefaultMaxIterations caps tool-call rounds per chat turn.
+const DefaultMaxIterations = 4
+
+// Config configures an Agent.
+type Config struct {
+	// ModelEndpoint is the base URL of an OpenAI-compatible endpoint
+	// (LLAMA_CPP_PATH). Required unless Backend is set.
+	ModelEndpoint string
+	// ModelName is the model loaded on the endpoint. Required unless
+	// Backend is set.
+	ModelName string
+	// SocketPath is the kei-proxy runtime socket. Empty means the
+	// KEI_RUNTIME_SOCKET_PATH environment variable.
+	SocketPath string
+	// ServicePrincipal is the name of the Kei service principal Pedro runs
+	// as. Empty means the KEI_SERVICE_PRINCIPAL_NAME environment variable.
+	// A service principal requires a socket.
+	ServicePrincipal string
+	// Source is the harness source recorded on audit records.
+	// Defaults to "twitch".
+	Source string
+	// KeiTimeout bounds one authorize call. Zero means the SDK default.
+	KeiTimeout time.Duration
+	// MaxIterations caps tool-call rounds per chat turn.
+	// Zero means DefaultMaxIterations.
+	MaxIterations int
+	// Tools are registered with the agent and offered to the model.
+	Tools []tools.Tool
+	// Logger is used by the Kei evaluator. Defaults to slog.Default().
+	Logger *slog.Logger
+
+	// Backend, when set, is used as-is instead of building one from
+	// ModelEndpoint and ModelName. Intended for tests.
+	Backend llm.Backend
+	// Policy, when set, is used as-is instead of the Kei proxy evaluator.
+	// Intended for tests.
+	Policy middleware.PolicyEvaluator
+}
+
+// Agent is Pedro's agent stack: a backend, an inference executor, and an
+// audited tool client governed by Kei.
+type Agent struct {
+	backend    llm.Backend
+	exec       executor.Executor
+	registry   *tools.ToolRegistry
+	toolClient *middleware.AuditedToolClient
+	reasoning  *reasoning.Adapter
+	modelName  string
+	logger     *slog.Logger
+}
+
+// New builds an Agent from cfg. When Kei (kei-proxy) is unreachable, every
+// tool call is denied but Chat still works without tools.
+func New(cfg Config) (*Agent, error) {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	source := cfg.Source
+	if source == "" {
+		source = "twitch"
+	}
+	maxIterations := cfg.MaxIterations
+	if maxIterations <= 0 {
+		maxIterations = DefaultMaxIterations
+	}
+
+	var backend llm.Backend
+	if cfg.Backend != nil {
+		backend = cfg.Backend
+	} else {
+		if cfg.ModelEndpoint == "" {
+			return nil, errors.New("pedro: ModelEndpoint is required")
+		}
+		if cfg.ModelName == "" {
+			return nil, errors.New("pedro: ModelName is required")
+		}
+		b, err := llm.NewBackend(llm.Config{BaseURL: cfg.ModelEndpoint, Model: cfg.ModelName})
+		if err != nil {
+			return nil, fmt.Errorf("pedro: create llm backend: %w", err)
+		}
+		backend = b
+	}
+
+	registry := tools.NewToolRegistry()
+	for _, t := range cfg.Tools {
+		registry.Register(t)
+	}
+
+	var policy middleware.PolicyEvaluator
+	if cfg.Policy != nil {
+		policy = cfg.Policy
+	} else {
+		var principal *runtimesocket.ServicePrincipalIdentity
+		if cfg.ServicePrincipal != "" {
+			principal = &runtimesocket.ServicePrincipalIdentity{Name: cfg.ServicePrincipal}
+		}
+		authClient, err := runtimesocket.SelectAuthorizationClient(source, runtimesocket.SelectOptions{
+			SocketPath:       cfg.SocketPath,
+			ServicePrincipal: principal,
+			Timeout:          cfg.KeiTimeout,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("pedro: select kei authorization client: %w", err)
+		}
+		policy = evaluator.NewKeiProxyEvaluator(authClient,
+			evaluator.WithToolRegistry(registry),
+			evaluator.WithLogger(cfg.Logger))
+	}
+
+	toolClient := middleware.NewAuditedToolClient(source, tools.NewRegistryExecutor(registry).Execute).
+		WithPolicy(policy).
+		WithAuditor(middleware.NewInMemoryAuditor())
+
+	exec := executor.NewInferenceExecutor(executor.InferenceExecutorConfig{
+		Backend:       backend,
+		Registry:      registry,
+		ToolExec:      toolClient,
+		Formatter:     toolformat.GetFormatter(backend.ModelName()),
+		MaxIterations: maxIterations,
+	})
+
+	return &Agent{
+		backend:    backend,
+		exec:       exec,
+		registry:   registry,
+		toolClient: toolClient,
+		reasoning:  reasoning.New(),
+		modelName:  backend.ModelName(),
+		logger:     cfg.Logger,
+	}, nil
+}
+
+// ChatRequest is one chat turn for the agent.
+type ChatRequest struct {
+	// SystemPrompt is Pedro's system prompt for this turn.
+	SystemPrompt string
+	// UserMessage is the current chat message.
+	UserMessage string
+	// History is the prior conversation (user and assistant messages).
+	History []llm.Message
+	// Caller identifies the caller for policy and audit.
+	Caller middleware.CallerContext
+}
+
+// Chat runs the inference loop for one turn and returns the model's final
+// reply with reasoning stripped, so reasoning never reaches chat. It wraps
+// ErrReasoningParse when the output cannot be parsed.
+func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
+	result, err := a.exec.Execute(ctx, executor.ExecuteRequest{
+		SystemPrompt: req.SystemPrompt,
+		UserMessage:  req.UserMessage,
+		History:      req.History,
+		CallerCtx:    req.Caller,
+	})
+	if err != nil {
+		return "", fmt.Errorf("pedro: inference failed: %w", err)
+	}
+	switch result.TerminationReason {
+	case executor.TerminationComplete:
+	case executor.TerminationCanceled:
+		return "", errors.New("pedro: inference canceled")
+	case executor.TerminationMaxIterations:
+		return "", errors.New("pedro: inference reached the iteration limit without a final answer")
+	case executor.TerminationError:
+		return "", errors.New("pedro: inference terminated with an error")
+	default:
+		return "", fmt.Errorf("pedro: unknown termination reason %q", result.TerminationReason)
+	}
+
+	clean, err := a.reasoning.Strip(result.FinalResponse)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrReasoningParse, err)
+	}
+	return clean, nil
+}
+
+// AuditRecords returns the audit records captured by the tool client.
+func (a *Agent) AuditRecords(filter middleware.AuditFilter) []middleware.AuditRecord {
+	return a.toolClient.Records(filter)
+}
+
+// ModelName returns the model the agent talks to.
+func (a *Agent) ModelName() string {
+	return a.modelName
+}

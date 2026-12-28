@@ -1,0 +1,280 @@
+package pedro
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/haikeilabs/agentware/go/llm"
+	"github.com/haikeilabs/agentware/go/middleware"
+	"github.com/haikeilabs/agentware/go/tools"
+)
+
+type scriptedBackend struct {
+	responses []*llm.Response
+	err       error
+	requests  []*llm.Request
+}
+
+func (b *scriptedBackend) Complete(_ context.Context, req *llm.Request) (*llm.Response, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	snapshot := *req
+	snapshot.Messages = append([]llm.Message(nil), req.Messages...)
+	b.requests = append(b.requests, &snapshot)
+	if len(b.responses) == 0 {
+		return nil, errors.New("scriptedBackend: no more scripted responses")
+	}
+	resp := b.responses[0]
+	b.responses = b.responses[1:]
+	return resp, nil
+}
+
+func (b *scriptedBackend) SupportsNativeToolCalling() bool { return true }
+func (b *scriptedBackend) ModelName() string               { return "test-model" }
+func (b *scriptedBackend) ContextWindowSize() int          { return 0 }
+
+type fakeTool struct {
+	name   string
+	calls  []map[string]any
+	result *tools.Result
+	err    error
+}
+
+func (f *fakeTool) Name() string        { return f.name }
+func (f *fakeTool) Description() string { return "fake tool" }
+func (f *fakeTool) Execute(_ context.Context, args map[string]any) (*tools.Result, error) {
+	f.calls = append(f.calls, args)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.result != nil {
+		return f.result, nil
+	}
+	return &tools.Result{Success: true, Output: "ok"}, nil
+}
+
+type fakeEvaluator struct {
+	decision middleware.Decision
+}
+
+func (f *fakeEvaluator) Evaluate(string, map[string]any, middleware.CallerContext) middleware.Decision {
+	return f.decision
+}
+
+func allowEvaluator() *fakeEvaluator {
+	return &fakeEvaluator{decision: middleware.Decision{Action: middleware.ActionAllow, Rule: "test-allow"}}
+}
+
+func newTestAgent(t *testing.T, backend *scriptedBackend, policy middleware.PolicyEvaluator, tool tools.Tool) *Agent {
+	t.Helper()
+	agent, err := New(Config{
+		Backend: backend,
+		Policy:  policy,
+		Tools:   []tools.Tool{tool},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	return agent
+}
+
+func TestNew_validation(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     Config
+		wantErr string
+	}{
+		{
+			name:    "missing endpoint",
+			cfg:     Config{ModelName: "model"},
+			wantErr: "ModelEndpoint is required",
+		},
+		{
+			name:    "missing model",
+			cfg:     Config{ModelEndpoint: "http://localhost:8080"},
+			wantErr: "ModelName is required",
+		},
+		{
+			name: "injected backend skips endpoint validation",
+			cfg:  Config{Backend: &scriptedBackend{}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := New(tt.cfg)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("New() error = %v, want none", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("New() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestChat_plainReply(t *testing.T) {
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: "hello there"}}}
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web.search"})
+
+	got, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi pedro",
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if got != "hello there" {
+		t.Errorf("Chat() = %q, want %q", got, "hello there")
+	}
+	if len(backend.requests) != 1 {
+		t.Fatalf("backend calls = %d, want 1", len(backend.requests))
+	}
+	msgs := backend.requests[0].Messages
+	if len(msgs) != 2 || msgs[0].Role != llm.RoleSystem || msgs[0].Content != "you are pedro" {
+		t.Errorf("messages[0] = %+v, want system prompt", msgs[0])
+	}
+	if msgs[1].Role != llm.RoleUser || msgs[1].Content != "viewer: hi pedro" {
+		t.Errorf("messages[1] = %+v, want user message", msgs[1])
+	}
+}
+
+func TestChat_historyIsPassed(t *testing.T) {
+	backend := &scriptedBackend{responses: []*llm.Response{{Content: "again"}}}
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web.search"})
+
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "earlier question"},
+		{Role: llm.RoleAssistant, Content: "earlier answer"},
+	}
+	if _, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi again",
+		History:      history,
+	}); err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	msgs := backend.requests[0].Messages
+	if len(msgs) != 4 {
+		t.Fatalf("messages = %d, want 4 (system + 2 history + user)", len(msgs))
+	}
+	if msgs[1].Content != "earlier question" || msgs[2].Content != "earlier answer" {
+		t.Errorf("history not passed through: %+v", msgs[1:3])
+	}
+}
+
+func TestChat_toolCallAllowed(t *testing.T) {
+	tool := &fakeTool{name: "web.search"}
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web.search", Args: map[string]any{"query": "go 1.27"}}}},
+		{Content: "Go 1.27 shipped last month."},
+	}}
+	agent := newTestAgent(t, backend, allowEvaluator(), tool)
+
+	got, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: what is new in go?",
+		Caller:       middleware.CallerContext{UserID: "pedro-twitch", Source: "twitch", SessionID: "msg-1"},
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if got != "Go 1.27 shipped last month." {
+		t.Errorf("Chat() = %q", got)
+	}
+	if len(tool.calls) != 1 {
+		t.Fatalf("tool calls = %d, want 1", len(tool.calls))
+	}
+	if tool.calls[0]["query"] != "go 1.27" {
+		t.Errorf("tool args = %v", tool.calls[0])
+	}
+	if len(backend.requests) != 2 {
+		t.Errorf("backend calls = %d, want 2 (tool round + final)", len(backend.requests))
+	}
+	// The tool result must be fed back to the model.
+	toolMsgs := backend.requests[1].Messages
+	last := toolMsgs[len(toolMsgs)-1]
+	if last.Role != llm.RoleTool {
+		t.Errorf("last message before final round = %+v, want tool role", last)
+	}
+}
+
+func TestChat_reasoningStripped(t *testing.T) {
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{Content: "<thinking>let me think about this</thinking>\nhello there"},
+	}}
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web.search"})
+
+	got, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if got != "\nhello there" {
+		t.Errorf("Chat() = %q, want reasoning stripped", got)
+	}
+}
+
+func TestChat_reasoningParseFailure(t *testing.T) {
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{Content: "<thinking>never closed"},
+	}}
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web.search"})
+
+	_, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	})
+	if !errors.Is(err, ErrReasoningParse) {
+		t.Fatalf("Chat() error = %v, want ErrReasoningParse", err)
+	}
+}
+
+func TestChat_backendError(t *testing.T) {
+	backend := &scriptedBackend{err: errors.New("llm down")}
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web.search"})
+
+	_, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	})
+	if err == nil {
+		t.Fatal("Chat() error = nil, want error")
+	}
+}
+
+func TestChat_iterationLimit(t *testing.T) {
+	tool := &fakeTool{name: "web.search"}
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "web.search", Args: map[string]any{"query": "a"}}}},
+		{ToolCalls: []llm.ToolCall{{ID: "c2", Name: "web.search", Args: map[string]any{"query": "b"}}}},
+		{ToolCalls: []llm.ToolCall{{ID: "c3", Name: "web.search", Args: map[string]any{"query": "c"}}}},
+	}}
+	agent, err := New(Config{
+		Backend:       backend,
+		Policy:        allowEvaluator(),
+		Tools:         []tools.Tool{tool},
+		MaxIterations: 2,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	_, err = agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	})
+	if err == nil {
+		t.Fatal("Chat() error = nil, want iteration limit error")
+	}
+	if len(tool.calls) != 2 {
+		t.Errorf("tool calls = %d, want 2 (capped by MaxIterations)", len(tool.calls))
+	}
+}
