@@ -118,6 +118,15 @@ func (irc *IRC) runChatTurn(ctx context.Context, chat types.TwitchMessage) {
 	}
 	// Don't log the actual response content to protect privacy
 	irc.logger.Debug("sending response to Twitch", "messageID", resp.UUID, "responseLength", len(resp.Text))
-	irc.Client.Say(peteTwitchChannel, resp.Text)
+	// The worker can outlive a reconnect: ConnectIRC swaps Client, so read
+	// it through the lock.
+	irc.clientMu.RLock()
+	client := irc.Client
+	irc.clientMu.RUnlock()
+	if client == nil {
+		irc.logger.Warn("no IRC client, dropping response", "messageID", resp.UUID)
+		return
+	}
+	client.Say(peteTwitchChannel, resp.Text)
 	metrics.TwitchMessageSentCount.Add(1)
 }

@@ -28,6 +28,7 @@ type IRC struct {
 	modDB                    database.ModActionWriter
 	modelName                string
 	wg                       *sync.WaitGroup
+	clientMu                 sync.RWMutex // guards Client
 	Client                   *v2.Client
 	tok                      *oauth2.Token
 	tokenRefreshTime         time.Time     // Time when the token was last refreshed
@@ -50,6 +51,7 @@ type IRC struct {
 	logger                   *logging.Logger
 	asyncResponseCh          chan types.TwitchMessage
 	chatTurnCh               chan types.TwitchMessage
+	chatTurnWorkerOnce       sync.Once // starts the chat turn worker exactly once
 
 	// Moderation system
 	modMonitor    *moderation.Monitor
@@ -270,13 +272,26 @@ func (irc *IRC) ConnectIRC(ctx context.Context, wg *sync.WaitGroup) error {
 
 	c.Say(peteTwitchChannel, "Hello, my name is Pedro_el_asistente I am here to help you.")
 
-	// Start the chat turn worker (turns run off the IRC callback) and the
-	// async response handler
-	go irc.handleChatTurns(ctx)
+	// Start the async response handler
 	go irc.handleAsyncResponses(ctx)
 
+	irc.clientMu.Lock()
 	irc.Client = c
+	irc.clientMu.Unlock()
 	return nil
+}
+
+// StartChatTurnWorker starts the chat turn worker (turns run off the IRC
+// callback) exactly once, even if called on every reconnect. The worker is
+// tracked in wg.
+func (irc *IRC) StartChatTurnWorker(ctx context.Context, wg *sync.WaitGroup) {
+	irc.chatTurnWorkerOnce.Do(func() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			irc.handleChatTurns(ctx)
+		}()
+	})
 }
 
 // handleAsyncResponses listens for async responses (FAQ matches) and sends

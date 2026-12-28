@@ -3,6 +3,7 @@ package twitchirc
 import (
 	"context"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -287,5 +288,76 @@ func TestHandleChat_dropsWhenQueueFull(t *testing.T) {
 	}
 	if got := metrics.TwitchChatTurnDroppedCount.Value(); got != before+1 {
 		t.Errorf("TwitchChatTurnDroppedCount = %d, want %d", got, before+1)
+	}
+}
+
+// gatedChatter blocks the first turn until release and records how many
+// turns ever ran concurrently. A second concurrent turn (which would mean a
+// second worker) is not gated and completes immediately.
+type gatedChatter struct {
+	release       chan struct{}
+	firstStarted  chan struct{}
+	firstGated    int32
+	calls         int64
+	concurrent    int64
+	maxConcurrent int64
+}
+
+func (g *gatedChatter) SingleMessageResponse(ctx context.Context, msg types.TwitchMessage, messageID uuid.UUID) (types.TwitchMessage, error) {
+	atomic.AddInt64(&g.calls, 1)
+	cur := atomic.AddInt64(&g.concurrent, 1)
+	for {
+		max := atomic.LoadInt64(&g.maxConcurrent)
+		if cur <= max || atomic.CompareAndSwapInt64(&g.maxConcurrent, max, cur) {
+			break
+		}
+	}
+	gated := false
+	if cur == 1 && atomic.CompareAndSwapInt32(&g.firstGated, 0, 1) {
+		gated = true
+		close(g.firstStarted)
+	}
+	if gated {
+		<-g.release
+	}
+	atomic.AddInt64(&g.concurrent, -1)
+	return types.TwitchMessage{Username: "Pedro", Text: "hi"}, nil
+}
+
+func TestStartChatTurnWorker_startsOnceAndRunsTurnsOneAtATime(t *testing.T) {
+	gated := &gatedChatter{release: make(chan struct{}), firstStarted: make(chan struct{})}
+	irc := &IRC{
+		db:         &fakeChatResponseWriter{},
+		llm:        gated,
+		modelName:  "test",
+		logger:     logging.Default(),
+		chatTurnCh: make(chan types.TwitchMessage, 8),
+		Client:     v2.NewClient("test", "oauth:test"),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wg := &sync.WaitGroup{}
+
+	// Two starts, as on a reconnect, must give exactly one worker.
+	irc.StartChatTurnWorker(ctx, wg)
+	irc.StartChatTurnWorker(ctx, wg)
+
+	irc.HandleChat(ctx, v2.PrivateMessage{User: v2.User{DisplayName: "viewer"}, Message: "hey pedro"})
+	irc.HandleChat(ctx, v2.PrivateMessage{User: v2.User{DisplayName: "viewer"}, Message: "pedro again"})
+
+	<-gated.firstStarted
+	// While the first turn is gated, a second worker would have already run
+	// the second turn. Give it time to appear, then assert it did not.
+	time.Sleep(100 * time.Millisecond)
+	if got := atomic.LoadInt64(&gated.maxConcurrent); got != 1 {
+		t.Fatalf("maxConcurrent = %d, want 1 (two workers are running turns at once)", got)
+	}
+
+	close(gated.release)
+	waitForTurn(t, 2*time.Second, func() bool {
+		return atomic.LoadInt64(&gated.calls) == 2
+	})
+	if got := atomic.LoadInt64(&gated.maxConcurrent); got != 1 {
+		t.Errorf("maxConcurrent = %d, want 1", got)
 	}
 }

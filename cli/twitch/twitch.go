@@ -141,6 +141,10 @@ func main() {
 	signal.Notify(stop, os.Interrupt)
 	logger.Info("Press Ctrl+C to exit")
 
+	// The chat turn worker runs for the life of the process, not per
+	// connection: reconnects swap the IRC client, never the worker.
+	irc.StartChatTurnWorker(ctx, wg)
+
 	logger.Info("starting twitch IRC connection")
 	go func() {
 		for {
