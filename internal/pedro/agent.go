@@ -21,10 +21,9 @@ import (
 	"github.com/haikeilabs/agentware/go/tools"
 )
 
-// Chat's error set. Callers should send a short apology for
-// ErrReasoningParse, ErrIterationLimit, context.Canceled and
-// context.DeadlineExceeded (the turn ran out of time); anything else is
-// an infrastructure failure to log and alert on.
+// Chat's error set. Callers should send a short apology for the failures
+// IsTurnFailure reports (the viewer caused them or the turn was merely
+// slow); anything else is an infrastructure failure to log and alert on.
 var (
 	// ErrReasoningParse means the model output could not be parsed by the
 	// reasoning adapter. Callers must not surface the raw output when this
@@ -33,9 +32,23 @@ var (
 	// ErrIterationLimit means the inference loop reached MaxIterations
 	// without a final answer.
 	ErrIterationLimit = errors.New("pedro: inference reached the iteration limit without a final answer")
+	// ErrTurnTimeout means the turn's own TurnTimeout elapsed. It wraps
+	// context.DeadlineExceeded; an outer cancel (shutdown) is returned as
+	// context.Canceled without it, so no apology is posted while the bot
+	// is going down.
+	ErrTurnTimeout = errors.New("pedro: turn timed out")
 )
 
-// DefaultMaxIterations caps tool-call rounds per chat turn.
+// IsTurnFailure reports whether err is a chat-turn failure the viewer
+// caused or that is merely slow: the viewer gets a short apology, not
+// silence.
+func IsTurnFailure(err error) bool {
+	return errors.Is(err, ErrReasoningParse) || errors.Is(err, ErrIterationLimit) ||
+		errors.Is(err, ErrTurnTimeout)
+}
+
+// DefaultMaxIterations caps the model calls (inference rounds) per chat
+// turn; each round is one backend call that may end in tool calls.
 const DefaultMaxIterations = 4
 
 // DefaultTurnTimeout bounds one chat turn (inference plus tool calls).
@@ -67,8 +80,9 @@ type Config struct {
 	Source string
 	// KeiTimeout bounds one authorize call. Zero means the SDK default.
 	KeiTimeout time.Duration
-	// MaxIterations caps tool-call rounds per chat turn.
-	// Zero means DefaultMaxIterations.
+	// MaxIterations caps the model calls (inference rounds) per chat turn;
+	// each round is one backend call that may end in tool calls. Zero means
+	// DefaultMaxIterations.
 	MaxIterations int
 	// TurnTimeout bounds one chat turn (inference plus tool calls).
 	// Zero means DefaultTurnTimeout.
@@ -215,7 +229,7 @@ func New(cfg Config) (*Agent, error) {
 
 	auditor := cfg.Auditor
 	if auditor == nil {
-		auditor = slogAuditor{logger: cfg.Logger}
+		auditor = recordOnlyAuditor{record: slogAuditor{logger: cfg.Logger}.Record}
 	}
 
 	toolClient := middleware.NewAuditedToolClient(source, tools.NewRegistryExecutor(registry).Execute).
@@ -289,20 +303,16 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			// The turn's context ended (canceled or timed out); wrap it
-			// so errors.Is(err, context.Canceled/DeadlineExceeded) works.
-			return "", fmt.Errorf("pedro: inference canceled: %w", ctxErr)
+			return "", turnError(ctx)
 		}
 		return "", fmt.Errorf("pedro: inference failed: %w", err)
 	}
 	switch result.TerminationReason {
 	case executor.TerminationComplete:
 	case executor.TerminationCanceled:
-		return "", fmt.Errorf("pedro: inference canceled: %w", ctx.Err())
+		return "", turnError(ctx)
 	case executor.TerminationMaxIterations:
 		return "", ErrIterationLimit
-	case executor.TerminationError:
-		return "", errors.New("pedro: inference terminated with an error")
 	default:
 		return "", fmt.Errorf("pedro: unknown termination reason %q", result.TerminationReason)
 	}
@@ -314,7 +324,12 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 	return clean, nil
 }
 
-// AuditRecords returns the audit records captured by the tool client.
-func (a *Agent) AuditRecords(filter middleware.AuditFilter) []middleware.AuditRecord {
-	return a.toolClient.Records(filter)
+// turnError maps a finished turn context to an error. A turn timeout is
+// ErrTurnTimeout (the viewer gets an apology); an outer cancel (shutdown)
+// is returned as-is so no apology is posted while the bot is going down.
+func turnError(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", ErrTurnTimeout, context.DeadlineExceeded)
+	}
+	return ctx.Err()
 }

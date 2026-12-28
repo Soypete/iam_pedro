@@ -16,3 +16,13 @@ func CleanResponse(resp string) string {
 	resp = strings.TrimLeft(resp, " \t!/")
 	return strings.TrimSpace(resp)
 }
+
+// TruncateRunes shortens s to at most n runes, never splitting a
+// multibyte character.
+func TruncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}

@@ -259,16 +259,3 @@ func TestAppendHistory_capsAtTen(t *testing.T) {
 		t.Errorf("chatHistory[9] = %q, want the 15th message", client.chatHistory[9].Content)
 	}
 }
-
-func TestTruncateChars(t *testing.T) {
-	if got := truncateChars("hello", 10); got != "hello" {
-		t.Errorf("truncateChars(short) = %q", got)
-	}
-	if got := truncateChars("hello world", 5); got != "hello" {
-		t.Errorf("truncateChars = %q, want hello", got)
-	}
-	// Rune safety: no split multibyte characters.
-	if got := truncateChars("héllo wörld", 6); got != "héllo " {
-		t.Errorf("truncateChars(rune) = %q", got)
-	}
-}

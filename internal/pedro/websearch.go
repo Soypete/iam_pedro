@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Soypete/twitch-llm-bot/ai"
 	"github.com/Soypete/twitch-llm-bot/duckduckgo"
 	"github.com/Soypete/twitch-llm-bot/metrics"
 	"github.com/haikeilabs/agentware/go/tools"
@@ -143,8 +144,8 @@ func (t *WebSearchTool) render(p *SearchPayload) string {
 	}
 
 	out := SearchPayload{
-		Heading:  truncateRunes(p.Heading, fieldCap),
-		Abstract: truncateRunes(p.Abstract, fieldCap),
+		Heading:  ai.TruncateRunes(p.Heading, fieldCap),
+		Abstract: ai.TruncateRunes(p.Abstract, fieldCap),
 	}
 	used := len([]rune(out.Heading)) + len([]rune(out.Abstract))
 
@@ -152,9 +153,9 @@ func (t *WebSearchTool) render(p *SearchPayload) string {
 		var kept []SearchResult
 		for _, r := range list {
 			c := SearchResult{
-				URL:     truncateRunes(r.URL, fieldCap),
-				Title:   truncateRunes(r.Title, fieldCap),
-				Snippet: truncateRunes(r.Snippet, fieldCap),
+				URL:     ai.TruncateRunes(r.URL, fieldCap),
+				Title:   ai.TruncateRunes(r.Title, fieldCap),
+				Snippet: ai.TruncateRunes(r.Snippet, fieldCap),
 			}
 			cost := len([]rune(c.URL)) + len([]rune(c.Title)) + len([]rune(c.Snippet))
 			if used+cost > totalCap {
@@ -215,13 +216,4 @@ func projectDuckDuckGo(resp duckduckgo.Response) *SearchPayload {
 		p.RelatedTopics = append(p.RelatedTopics, SearchResult{URL: r.FirstURL, Title: r.Text, Snippet: r.Result})
 	}
 	return p
-}
-
-// truncateRunes shortens s to at most n runes.
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
 }

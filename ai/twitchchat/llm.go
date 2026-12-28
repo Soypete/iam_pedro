@@ -2,7 +2,6 @@ package twitchchat
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -66,9 +65,9 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 	})
 	if err != nil {
 		// A turn that fails in a way the viewer caused or that is merely
-		// slow gets a short apology, not silence.
-		if errors.Is(err, pedro.ErrReasoningParse) || errors.Is(err, pedro.ErrIterationLimit) ||
-			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		// slow gets a short apology, not silence. A shutdown cancel is not
+		// a turn failure: the bot is going down, so no apology is posted.
+		if pedro.IsTurnFailure(err) {
 			c.logger.Warn("chat turn failed, sending apology", "error", err.Error(), "messageID", messageID)
 			metrics.EmptyLLMResponseCount.Add(1)
 			return types.TwitchMessage{
@@ -91,7 +90,7 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 			UUID: messageID,
 		}, nil
 	}
-	prompt = strings.TrimSpace(truncateChars(prompt, maxResponseChars))
+	prompt = strings.TrimSpace(ai.TruncateRunes(prompt, maxResponseChars))
 
 	// Add the exchange to chat history
 	c.appendHistory(
@@ -116,13 +115,4 @@ func (c *Client) End20Questions() {
 func (c *Client) Play20Questions(ctx context.Context, msg types.TwitchMessage, messageID uuid.UUID) (string, error) {
 	c.logger.Debug("play 20 questions called but not implemented for twitch", "messageID", messageID)
 	return "", nil
-}
-
-// truncateChars shortens s to at most n runes.
-func truncateChars(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
 }

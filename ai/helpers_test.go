@@ -47,3 +47,16 @@ func Test_CleanResponse(t *testing.T) {
 		})
 	}
 }
+
+func Test_TruncateRunes(t *testing.T) {
+	if got := TruncateRunes("hello", 10); got != "hello" {
+		t.Errorf("TruncateRunes(short) = %q", got)
+	}
+	if got := TruncateRunes("hello world", 5); got != "hello" {
+		t.Errorf("TruncateRunes = %q, want hello", got)
+	}
+	// Rune safety: no split multibyte characters.
+	if got := TruncateRunes("héllo wörld", 6); got != "héllo " {
+		t.Errorf("TruncateRunes(rune) = %q", got)
+	}
+}

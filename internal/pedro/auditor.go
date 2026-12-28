@@ -26,7 +26,14 @@ func (a slogAuditor) Record(r middleware.AuditRecord) {
 	)
 }
 
-// Query is not supported; the slog auditor retains nothing.
-func (a slogAuditor) Query(middleware.AuditFilter) []middleware.AuditRecord {
+// recordOnlyAuditor adapts a Record-only auditor to middleware.Auditor,
+// which requires a Query that an auditor that retains nothing cannot
+// support.
+type recordOnlyAuditor struct {
+	record func(middleware.AuditRecord)
+}
+
+func (r recordOnlyAuditor) Record(rec middleware.AuditRecord) { r.record(rec) }
+func (recordOnlyAuditor) Query(middleware.AuditFilter) []middleware.AuditRecord {
 	return nil
 }

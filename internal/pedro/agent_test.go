@@ -104,18 +104,19 @@ func allowClient() *stubKeiClient {
 	return &stubKeiClient{response: map[string]any{"decision": "allow", "policy_id": "stub-allow"}}
 }
 
-func newTestAgent(t *testing.T, backend *scriptedBackend, client evaluator.Client, tool tools.Tool) *Agent {
+func newTestAgent(t *testing.T, backend *scriptedBackend, client evaluator.Client, tool tools.Tool) (*Agent, *middleware.InMemoryAuditor) {
 	t.Helper()
+	auditor := middleware.NewInMemoryAuditor()
 	agent, err := New(Config{
 		Backend:   backend,
 		KeiClient: client,
 		Tools:     []tools.Tool{tool},
-		Auditor:   middleware.NewInMemoryAuditor(),
+		Auditor:   auditor,
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	return agent
+	return agent, auditor
 }
 
 func TestNew_validation(t *testing.T) {
@@ -191,7 +192,7 @@ func TestNew_logsSubprocessFallback(t *testing.T) {
 
 func TestChat_plainReply(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "hello there"}}}
-	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
+	agent, _ := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -217,7 +218,7 @@ func TestChat_plainReply(t *testing.T) {
 
 func TestChat_historyIsPassed(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "again"}}}
-	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
+	agent, _ := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	history := []llm.Message{
 		{Role: llm.RoleUser, Content: "earlier question"},
@@ -245,7 +246,7 @@ func TestChat_toolCallAllowed(t *testing.T) {
 		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go 1.27"}}}},
 		{Content: "Go 1.27 shipped last month."},
 	}}
-	agent := newTestAgent(t, backend, allowClient(), tool)
+	agent, _ := newTestAgent(t, backend, allowClient(), tool)
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -285,11 +286,12 @@ func TestChat_keiAllowPath(t *testing.T) {
 	// Real Kei proxy evaluator over a stub client that allows: the tool
 	// must actually run, not just be fed a denial.
 	stub := &stubKeiClient{response: map[string]any{"decision": "allow", "policy_id": "stub-allow"}}
+	auditor := middleware.NewInMemoryAuditor()
 	agent, err := New(Config{
 		Backend:   backend,
 		KeiClient: stub,
 		Tools:     []tools.Tool{tool},
-		Auditor:   middleware.NewInMemoryAuditor(),
+		Auditor:   auditor,
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -318,7 +320,7 @@ func TestChat_keiAllowPath(t *testing.T) {
 	if req.Action != "read" {
 		t.Errorf("authorize action = %q, want read (from the trusted registration)", req.Action)
 	}
-	records := agent.AuditRecords(middleware.AuditFilter{})
+	records := auditor.Query(middleware.AuditFilter{})
 	if len(records) != 1 {
 		t.Fatalf("audit records = %d, want 1", len(records))
 	}
@@ -437,7 +439,7 @@ func TestChat_reasoningStripped(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "<thinking>let me think about this</thinking>\nhello there"},
 	}}
-	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
+	agent, _ := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -458,7 +460,7 @@ func TestChat_reasoningCloseTagOnly(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "let me think about this\n</think>\nhello there"},
 	}}
-	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
+	agent, _ := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -502,7 +504,7 @@ func TestChat_reasoningParseFailure(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "<thinking>never closed"},
 	}}
-	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
+	agent, _ := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	_, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -515,7 +517,7 @@ func TestChat_reasoningParseFailure(t *testing.T) {
 
 func TestChat_backendError(t *testing.T) {
 	backend := &scriptedBackend{err: errors.New("llm down")}
-	agent := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
+	agent, _ := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
 
 	_, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -533,7 +535,7 @@ func TestChat_toolDenied(t *testing.T) {
 		{Content: "I could not look that up right now."},
 	}}
 	denier := &stubKeiClient{response: map[string]any{"decision": "deny", "reason": "no permit"}}
-	agent := newTestAgent(t, backend, denier, tool)
+	agent, auditor := newTestAgent(t, backend, denier, tool)
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -559,7 +561,7 @@ func TestChat_toolDenied(t *testing.T) {
 		t.Errorf("tool result fed back = %+v, must not contain the policy detail", last)
 	}
 	// The full denial must still be audited.
-	records := agent.AuditRecords(middleware.AuditFilter{})
+	records := auditor.Query(middleware.AuditFilter{})
 	if len(records) != 1 {
 		t.Fatalf("audit records = %d, want 1", len(records))
 	}
@@ -585,11 +587,12 @@ func TestChat_keiUnreachable(t *testing.T) {
 	t.Setenv("KEI_RUNTIME_TOKEN", "test-token")
 	// Real Kei proxy evaluator pointed at a socket that does not exist:
 	// every authorize call fails closed.
+	auditor := middleware.NewInMemoryAuditor()
 	agent, err := New(Config{
 		Backend:    backend,
 		SocketPath: "/nonexistent/kei-runtime.sock",
 		Tools:      []tools.Tool{tool},
-		Auditor:    middleware.NewInMemoryAuditor(),
+		Auditor:    auditor,
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -620,7 +623,7 @@ func TestChat_keiUnreachable(t *testing.T) {
 			t.Errorf("tool result fed back = %+v, must not contain %q", last, detail)
 		}
 	}
-	records := agent.AuditRecords(middleware.AuditFilter{})
+	records := auditor.Query(middleware.AuditFilter{})
 	if len(records) != 1 {
 		t.Fatalf("audit records = %d, want 1", len(records))
 	}
@@ -653,7 +656,7 @@ func TestChat_toolErrorIsGeneric(t *testing.T) {
 		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
 		{Content: "I could not look that up right now."},
 	}}
-	agent := newTestAgent(t, backend, allowClient(), tool)
+	agent, _ := newTestAgent(t, backend, allowClient(), tool)
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -683,11 +686,12 @@ func TestChat_toolNotRegistered(t *testing.T) {
 	}}
 	// Real Kei proxy evaluator: a tool without a KeiToolRegistration is
 	// denied as tool_not_registered before kei-proxy is ever asked.
+	auditor := middleware.NewInMemoryAuditor()
 	agent, err := New(Config{
 		Backend:    backend,
 		SocketPath: "/nonexistent/kei-runtime.sock",
 		Tools:      []tools.Tool{tool},
-		Auditor:    middleware.NewInMemoryAuditor(),
+		Auditor:    auditor,
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -706,7 +710,7 @@ func TestChat_toolNotRegistered(t *testing.T) {
 	if tool.calls != 0 {
 		t.Errorf("tool calls = %d, want 0 (not registered)", tool.calls)
 	}
-	records := agent.AuditRecords(middleware.AuditFilter{})
+	records := auditor.Query(middleware.AuditFilter{})
 	if len(records) != 1 {
 		t.Fatalf("audit records = %d, want 1", len(records))
 	}
