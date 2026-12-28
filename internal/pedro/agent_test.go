@@ -840,3 +840,44 @@ func (b *blockingBackend) Complete(ctx context.Context, _ *llm.Request) (*llm.Re
 func (b *blockingBackend) SupportsNativeToolCalling() bool { return true }
 func (b *blockingBackend) ModelName() string               { return "test-model" }
 func (b *blockingBackend) ContextWindowSize() int          { return 0 }
+
+func TestChat_modelOutputFailureIsTurnFailure(t *testing.T) {
+	// A backend error (e.g. a malformed tool call) is the model's fault:
+	// it surfaces as ErrModelOutput and gets the apology, not an alert.
+	backend := &scriptedBackend{err: errors.New("malformed tool call")}
+	agent, _ := newTestAgent(t, backend, allowClient(), &fakeTool{name: "web_search"})
+
+	_, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	})
+	if err == nil {
+		t.Fatal("Chat() error = nil, want error")
+	}
+	if !errors.Is(err, ErrModelOutput) {
+		t.Errorf("Chat() error = %v, want ErrModelOutput", err)
+	}
+	if !IsTurnFailure(err) {
+		t.Errorf("IsTurnFailure(%v) = false, want true (the viewer gets an apology)", err)
+	}
+}
+
+type nilResultExecutor struct{}
+
+func (nilResultExecutor) Execute(context.Context, string, map[string]any) (*tools.Result, error) {
+	return nil, nil
+}
+
+func TestGenericFailExecutor_nilResultIsFailure(t *testing.T) {
+	g := genericFailExecutor{inner: nilResultExecutor{}, logger: slog.Default()}
+	res, err := g.Execute(context.Background(), "web_search", nil)
+	if err != nil {
+		t.Fatalf("Execute() error = %v, want a genericized result", err)
+	}
+	if res == nil || res.Success {
+		t.Fatalf("Execute() = %+v, want an unsuccessful result", res)
+	}
+	if res.Error != genericToolUnavailable {
+		t.Errorf("Error = %q, want %q", res.Error, genericToolUnavailable)
+	}
+}

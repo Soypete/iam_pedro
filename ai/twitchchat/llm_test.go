@@ -268,17 +268,23 @@ func TestSingleMessageResponse_truncatedTrailingSpace(t *testing.T) {
 	}
 }
 
-func TestSingleMessageResponse_llmError(t *testing.T) {
-	before := expvarInt(t, metrics.FailedLLMGenCount)
+func TestSingleMessageResponse_modelOutputFailureApology(t *testing.T) {
+	// A backend error (e.g. a malformed tool call) is ErrModelOutput: the
+	// viewer gets a short apology, counted as a turn failure, not as a
+	// failed LLM generation.
+	before := expvarInt(t, metrics.TwitchChatTurnFailureCount)
 	backend := &scriptedBackend{err: errors.New("llm down")}
 	client := newTestClient(t, backend)
 
-	_, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
-	if err == nil {
-		t.Fatal("SingleMessageResponse() error = nil, want error")
+	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
+	if err != nil {
+		t.Fatalf("SingleMessageResponse() error = %v, want a short apology", err)
 	}
-	if got := expvarInt(t, metrics.FailedLLMGenCount); got != before+1 {
-		t.Errorf("FailedLLMGenCount = %d, want %d", got, before+1)
+	if !strings.Contains(got.Text, "sorry") {
+		t.Errorf("Text = %q, want a short apology", got.Text)
+	}
+	if got := expvarInt(t, metrics.TwitchChatTurnFailureCount); got != before+1 {
+		t.Errorf("TwitchChatTurnFailureCount = %d, want %d", got, before+1)
 	}
 }
 

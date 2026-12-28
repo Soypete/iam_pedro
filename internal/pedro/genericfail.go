@@ -30,7 +30,11 @@ func (g genericFailExecutor) Execute(ctx context.Context, toolName string, args 
 		g.logger.Warn("tool call failed, genericizing for the model", "tool", toolName, "error", err.Error())
 		return &tools.Result{Success: false, Error: genericToolUnavailable}, nil
 	}
-	if result != nil && !result.Success {
+	if result == nil {
+		g.logger.Warn("tool call returned no result, genericizing for the model", "tool", toolName)
+		return &tools.Result{Success: false, Error: genericToolUnavailable}, nil
+	}
+	if !result.Success {
 		g.logger.Warn("tool call failed, genericizing for the model", "tool", toolName, "error", result.Error)
 		return &tools.Result{Success: false, Error: genericToolUnavailable}, nil
 	}

@@ -22,6 +22,10 @@ import (
 
 const peteTwitchChannel = "soypetetech"
 
+// chatTurnQueueSize is how many chat turns may wait for the worker before
+// new ones are dropped.
+const chatTurnQueueSize = 8
+
 // IRC Connection to the twitch IRC server.
 type IRC struct {
 	db                       database.ChatResponseWriter
@@ -86,7 +90,7 @@ func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName 
 		modelName:       modelName,
 		logger:          logger,
 		asyncResponseCh: make(chan types.TwitchMessage, 10),
-		chatTurnCh:      make(chan types.TwitchMessage, 8),
+		chatTurnCh:      make(chan types.TwitchMessage, chatTurnQueueSize),
 		modConfig:       modConfig,
 	}
 

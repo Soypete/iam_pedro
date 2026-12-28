@@ -33,11 +33,15 @@ var (
 	// ErrIterationLimit means the inference loop reached MaxIterations
 	// without a final answer.
 	ErrIterationLimit = errors.New("pedro: inference reached the iteration limit without a final answer")
-	// ErrTurnTimeout means the turn's own TurnTimeout elapsed. It wraps
-	// context.DeadlineExceeded; an outer cancel (shutdown) is returned as
-	// context.Canceled without it, so no apology is posted while the bot
-	// is going down.
+	// ErrTurnTimeout means the turn's own TurnTimeout elapsed. Chat
+	// returns it wrapped together with context.DeadlineExceeded; an outer
+	// cancel (shutdown) is returned as plain context.Canceled instead, so
+	// no apology is posted while the bot is going down.
 	ErrTurnTimeout = errors.New("pedro: turn timed out")
+	// ErrModelOutput means the model's output could not be executed, for
+	// example a malformed tool call. The model caused it, so the viewer
+	// gets a short apology.
+	ErrModelOutput = errors.New("pedro: model output could not be executed")
 )
 
 // IsTurnFailure reports whether err is a chat-turn failure the viewer
@@ -45,7 +49,7 @@ var (
 // silence.
 func IsTurnFailure(err error) bool {
 	return errors.Is(err, ErrReasoningParse) || errors.Is(err, ErrIterationLimit) ||
-		errors.Is(err, ErrTurnTimeout)
+		errors.Is(err, ErrTurnTimeout) || errors.Is(err, ErrModelOutput)
 }
 
 // DefaultMaxIterations caps the model calls (inference rounds) per chat
@@ -115,7 +119,6 @@ type Config struct {
 // audited tool client governed by Kei.
 type Agent struct {
 	exec        executor.Executor
-	toolClient  *middleware.AuditedToolClient
 	reasoning   *reasoning.Adapter
 	subject     string
 	source      string
@@ -259,7 +262,6 @@ func New(cfg Config) (*Agent, error) {
 
 	return &Agent{
 		exec:        exec,
-		toolClient:  toolClient,
 		reasoning:   reasoning.New(reasoningOpts),
 		subject:     subject,
 		source:      source,
@@ -315,7 +317,7 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", turnError(ctx)
 		}
-		return "", fmt.Errorf("pedro: inference failed: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrModelOutput, err)
 	}
 	switch result.TerminationReason {
 	case executor.TerminationComplete:

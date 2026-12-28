@@ -174,7 +174,7 @@ func TestHandleChat_RepliesOnlyWhenMentioned(t *testing.T) {
 				modelName:       "test",
 				logger:          logging.Default(),
 				asyncResponseCh: make(chan types.TwitchMessage, 1),
-				chatTurnCh:      make(chan types.TwitchMessage, 8),
+				chatTurnCh:      make(chan types.TwitchMessage, chatTurnQueueSize),
 				Client:          v2.NewClient("test", "oauth:test"),
 			}
 			ctx, cancel := context.WithCancel(context.Background())
@@ -185,6 +185,13 @@ func TestHandleChat_RepliesOnlyWhenMentioned(t *testing.T) {
 				User:    v2.User{DisplayName: tt.displayName},
 				Message: tt.message,
 			})
+
+			if tt.wantLLMCalls == 0 {
+				// No mention (or Nightbot): nothing may have been enqueued.
+				if got := len(irc.chatTurnCh); got != 0 {
+					t.Errorf("chatTurnCh len = %d, want 0 (no turn enqueued)", got)
+				}
+			}
 
 			waitForTurn(t, 2*time.Second, func() bool {
 				return atomic.LoadInt64(&fakeLLM.calls) == int64(tt.wantLLMCalls) &&
@@ -227,7 +234,7 @@ func TestHandleChat_returnsBeforeTurnFinishes(t *testing.T) {
 		llm:        slow,
 		modelName:  "test",
 		logger:     logging.Default(),
-		chatTurnCh: make(chan types.TwitchMessage, 8),
+		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
 		Client:     v2.NewClient("test", "oauth:test"),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -264,7 +271,7 @@ func TestHandleChat_dropsWhenQueueFull(t *testing.T) {
 		llm:        &fakeChatter{},
 		modelName:  "test",
 		logger:     logging.Default(),
-		chatTurnCh: make(chan types.TwitchMessage, 8),
+		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
 		Client:     v2.NewClient("test", "oauth:test"),
 	}
 	// Fill the queue with no worker draining it.
@@ -299,7 +306,7 @@ func TestHandleChatTurns_stopsOnCancelWithoutRunningQueuedTurn(t *testing.T) {
 		llm:        fakeLLM,
 		modelName:  "test",
 		logger:     logging.Default(),
-		chatTurnCh: make(chan types.TwitchMessage, 8),
+		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
 		Client:     v2.NewClient("test", "oauth:test"),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -365,7 +372,7 @@ func TestStartChatTurnWorker_startsOnceAndRunsTurnsOneAtATime(t *testing.T) {
 		llm:        gated,
 		modelName:  "test",
 		logger:     logging.Default(),
-		chatTurnCh: make(chan types.TwitchMessage, 8),
+		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
 		Client:     v2.NewClient("test", "oauth:test"),
 	}
 	ctx, cancel := context.WithCancel(context.Background())

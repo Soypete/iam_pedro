@@ -21,9 +21,9 @@ const WebSearchToolName = "web_search"
 // result.
 const DefaultWebSearchFieldRunes = 512
 
-// DefaultWebSearchOutputRunes caps the total search output fed back to the
-// model.
-const DefaultWebSearchOutputRunes = 4096
+// DefaultWebSearchContentRunes caps the total search content fed back to
+// the model.
+const DefaultWebSearchContentRunes = 4096
 
 // maxSearchListItems is how many results and related topics are projected.
 const maxSearchListItems = 5
@@ -54,17 +54,22 @@ type Searcher interface {
 // WebSearchTool searches the web for current information. It is read-only:
 // it only queries the search API and returns the result to the model.
 type WebSearchTool struct {
-	Searcher       Searcher
-	MaxFieldRunes  int
-	MaxOutputRunes int
+	Searcher Searcher
+	// MaxFieldRunes caps each extracted text field (heading, abstract,
+	// and each result's URL, title, and snippet).
+	MaxFieldRunes int
+	// MaxContentRunes caps the total content fed back to the model: the
+	// runes of the heading plus abstract plus every kept result's URL,
+	// title, and snippet — not the length of the JSON.
+	MaxContentRunes int
 }
 
 // NewWebSearchTool creates a WebSearchTool backed by searcher.
 func NewWebSearchTool(searcher Searcher) *WebSearchTool {
 	return &WebSearchTool{
-		Searcher:       searcher,
-		MaxFieldRunes:  DefaultWebSearchFieldRunes,
-		MaxOutputRunes: DefaultWebSearchOutputRunes,
+		Searcher:        searcher,
+		MaxFieldRunes:   DefaultWebSearchFieldRunes,
+		MaxContentRunes: DefaultWebSearchContentRunes,
 	}
 }
 
@@ -104,7 +109,7 @@ func (t *WebSearchTool) KeiScope() tools.KeiScope {
 }
 
 // Execute runs the web search and returns the projected result, capped by
-// MaxFieldRunes per field and MaxOutputRunes in total. Failures are
+// MaxFieldRunes per field and MaxContentRunes in total. Failures are
 // returned as unsuccessful results so the model can tell the user, not as
 // hard errors.
 func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) (*tools.Result, error) {
@@ -127,9 +132,10 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) (*tool
 	return &tools.Result{Success: true, Output: t.render(payload)}, nil
 }
 
-// render caps each field at MaxFieldRunes and stops adding results once
-// the total reaches MaxOutputRunes, so the output stays valid JSON and
-// valid UTF-8.
+// render caps each field at MaxFieldRunes, clamps the heading and
+// abstract to MaxContentRunes, and stops adding results once the total
+// reaches MaxContentRunes, so the output stays valid JSON and valid
+// UTF-8.
 func (t *WebSearchTool) render(p *SearchPayload) string {
 	if p == nil {
 		return "{}"
@@ -138,14 +144,23 @@ func (t *WebSearchTool) render(p *SearchPayload) string {
 	if fieldCap <= 0 {
 		fieldCap = DefaultWebSearchFieldRunes
 	}
-	totalCap := t.MaxOutputRunes
+	totalCap := t.MaxContentRunes
 	if totalCap <= 0 {
-		totalCap = DefaultWebSearchOutputRunes
+		totalCap = DefaultWebSearchContentRunes
 	}
 
+	heading := ai.TruncateRunes(p.Heading, fieldCap)
+	abstract := ai.TruncateRunes(p.Abstract, fieldCap)
+	// Clamp heading and abstract to the total cap as well.
+	if h := len([]rune(heading)); h > totalCap {
+		heading = ai.TruncateRunes(heading, totalCap)
+		abstract = ""
+	} else if a := len([]rune(abstract)); h+a > totalCap {
+		abstract = ai.TruncateRunes(abstract, totalCap-h)
+	}
 	out := SearchPayload{
-		Heading:  ai.TruncateRunes(p.Heading, fieldCap),
-		Abstract: ai.TruncateRunes(p.Abstract, fieldCap),
+		Heading:  heading,
+		Abstract: abstract,
 	}
 	used := len([]rune(out.Heading)) + len([]rune(out.Abstract))
 

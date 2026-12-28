@@ -148,7 +148,7 @@ func TestWebSearchTool_execute_resultCapped(t *testing.T) {
 	}
 	tool := NewWebSearchTool(&fakeSearcher{result: payload})
 	tool.MaxFieldRunes = 100
-	tool.MaxOutputRunes = 500
+	tool.MaxContentRunes = 500
 
 	res, err := tool.Execute(context.Background(), map[string]any{"query": "go"})
 	if err != nil {
