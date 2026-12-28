@@ -378,14 +378,14 @@ func TestStartChatTurnWorker_startsOnceAndRunsTurnsOneAtATime(t *testing.T) {
 		logger:     logging.Default(),
 		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
 		client:     v2.NewClient("test", "oauth:test"),
+		wg:         &sync.WaitGroup{},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	wg := &sync.WaitGroup{}
 
 	// Two starts, as on a reconnect, must give exactly one worker.
-	irc.StartChatTurnWorker(ctx, wg)
-	irc.StartChatTurnWorker(ctx, wg)
+	irc.startChatTurnWorker(ctx)
+	irc.startChatTurnWorker(ctx)
 
 	irc.HandleChat(ctx, v2.PrivateMessage{User: v2.User{DisplayName: "viewer"}, Message: "hey pedro"})
 	irc.HandleChat(ctx, v2.PrivateMessage{User: v2.User{DisplayName: "viewer"}, Message: "pedro again"})

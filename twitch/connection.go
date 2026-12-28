@@ -198,9 +198,12 @@ func (irc *IRC) GetAsyncResponseChannel() chan<- types.TwitchMessage {
 	return irc.asyncResponseCh
 }
 
-// connectIRC gets the auth and connects to the twitch IRC server for channel.
+// ConnectIRC gets the auth and connects to the twitch IRC server.
 func (irc *IRC) ConnectIRC(ctx context.Context, wg *sync.WaitGroup) error {
 	irc.logger.Info("connecting to twitch IRC")
+	// The chat turn worker runs for the life of the process, not per
+	// connection: reconnects swap the IRC client, never the worker.
+	irc.startChatTurnWorker(ctx)
 	// Read the token once and record it: the client is built with exactly
 	// this value, so a token that was refreshed after the connect is
 	// detected on re-auth instead of being treated as rejected.
@@ -311,14 +314,14 @@ func (irc *IRC) Disconnect() error {
 	return irc.client.Disconnect()
 }
 
-// StartChatTurnWorker starts the chat turn worker (turns run off the IRC
-// callback) exactly once, even if called on every reconnect. The worker is
-// tracked in wg.
-func (irc *IRC) StartChatTurnWorker(ctx context.Context, wg *sync.WaitGroup) {
+// startChatTurnWorker starts the chat turn worker (turns run off the IRC
+// callback) exactly once, even though ConnectIRC runs on every reconnect.
+// The worker is tracked in irc.wg.
+func (irc *IRC) startChatTurnWorker(ctx context.Context) {
 	irc.chatTurnWorkerOnce.Do(func() {
-		wg.Add(1)
+		irc.wg.Add(1)
 		go func() {
-			defer wg.Done()
+			defer irc.wg.Done()
 			irc.handleChatTurns(ctx)
 		}()
 	})
