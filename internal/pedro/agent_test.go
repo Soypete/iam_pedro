@@ -445,6 +445,27 @@ func TestChat_reasoningStripped(t *testing.T) {
 	}
 }
 
+func TestChat_reasoningCloseTagOnly(t *testing.T) {
+	// qwen3.x (the pedrogpt default) emits the close think tag without the
+	// opening one. The default adapter config must strip it, not fail
+	// closed.
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{Content: "let me think about this\n</think>\nhello there"},
+	}}
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
+
+	got, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v, want close-tag-only reasoning stripped", err)
+	}
+	if got != "\nhello there" {
+		t.Errorf("Chat() = %q, want the reasoning stripped", got)
+	}
+}
+
 func TestChat_reasoningParseFailure(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "<thinking>never closed"},

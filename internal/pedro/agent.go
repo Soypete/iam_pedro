@@ -71,6 +71,10 @@ type Config struct {
 	// TurnTimeout bounds one chat turn (inference plus tool calls).
 	// Zero means DefaultTurnTimeout.
 	TurnTimeout time.Duration
+	// Reasoning tunes the reasoning adapter. Zero means the default, which
+	// enables ImplicitOpen: qwen3.x emits a close think tag without the
+	// opening one, and that output must be stripped, not fail closed.
+	Reasoning reasoning.Options
 	// Tools are registered with the agent and offered to the model.
 	Tools []tools.Tool
 	// Logger is used by the Kei evaluator. Defaults to slog.Default().
@@ -125,6 +129,12 @@ func New(cfg Config) (*Agent, error) {
 		} else {
 			subject = "pedro"
 		}
+	}
+	reasoningOpts := cfg.Reasoning
+	if isZeroReasoningOptions(reasoningOpts) {
+		// qwen3.x (the pedrogpt default) emits a close think tag without
+		// the opening one; strip it instead of failing closed.
+		reasoningOpts = reasoning.Options{ImplicitOpen: true}
 	}
 
 	var backend llm.Backend
@@ -214,12 +224,19 @@ func New(cfg Config) (*Agent, error) {
 	return &Agent{
 		exec:        exec,
 		toolClient:  toolClient,
-		reasoning:   reasoning.New(),
+		reasoning:   reasoning.New(reasoningOpts),
 		subject:     subject,
 		source:      source,
 		turnTimeout: turnTimeout,
 		logger:      cfg.Logger,
 	}, nil
+}
+
+// isZeroReasoningOptions reports whether o is the zero value. The Options
+// struct holds a func field, so it cannot be compared with ==.
+func isZeroReasoningOptions(o reasoning.Options) bool {
+	return o.MaxReasoningBytes == 0 && o.MaxNodes == 0 && o.MaxDepth == 0 &&
+		o.MaxSummaryChars == 0 && o.Clock == nil && !o.ImplicitOpen
 }
 
 // ChatRequest is one chat turn for the agent. Pedro's Kei identity (the
