@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/haikeilabs/agentware/go/executor"
@@ -142,10 +143,19 @@ func New(cfg Config) (*Agent, error) {
 	}
 	// Resolve the service principal once: Config first, then the
 	// environment. It is the identity for the kei-proxy socket session and
-	// the default subject; it never looks like a Twitch user.
-	servicePrincipal := cfg.ServicePrincipal
+	// the default subject; it never looks like a Twitch user. Pedro needs
+	// the principal's *name* (it is the default subject), so an ID alone
+	// is rejected, as is a name and an ID together.
+	servicePrincipal := strings.TrimSpace(cfg.ServicePrincipal)
 	if servicePrincipal == "" {
-		servicePrincipal = os.Getenv(runtimesocket.ServicePrincipalNameEnv)
+		servicePrincipal = strings.TrimSpace(os.Getenv(runtimesocket.ServicePrincipalNameEnv))
+	}
+	principalID := strings.TrimSpace(os.Getenv(runtimesocket.ServicePrincipalIDEnv))
+	switch {
+	case servicePrincipal != "" && principalID != "":
+		return nil, errors.New("pedro: a service principal name and " + runtimesocket.ServicePrincipalIDEnv + " are both set; set only the name")
+	case servicePrincipal == "" && principalID != "":
+		return nil, errors.New("pedro: " + runtimesocket.ServicePrincipalIDEnv + " alone is not enough: Pedro's subject needs a service principal name, set " + runtimesocket.ServicePrincipalNameEnv)
 	}
 	subject := cfg.Subject
 	if subject == "" {

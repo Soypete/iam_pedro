@@ -435,6 +435,60 @@ func TestNew_subjectFromPrincipalEnv(t *testing.T) {
 	}
 }
 
+func TestNew_servicePrincipalNameTrimmed(t *testing.T) {
+	backend := &scriptedBackend{responses: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
+		{Content: "ok"},
+	}}
+	stub := &stubKeiClient{response: map[string]any{"decision": "allow"}}
+	agent, err := New(Config{
+		Backend:          backend,
+		KeiClient:        stub,
+		Tools:            []tools.Tool{&fakeTool{name: "web_search"}},
+		ServicePrincipal: "  pedro-sp  ",
+		Auditor:          middleware.NewInMemoryAuditor(),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	if _, err := agent.Chat(context.Background(), ChatRequest{
+		SystemPrompt: "you are pedro",
+		UserMessage:  "viewer: hi",
+	}); err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if len(stub.requests) != 1 {
+		t.Fatalf("authorize calls = %d, want 1", len(stub.requests))
+	}
+	if got := stub.requests[0].UserID; got != "pedro-sp" {
+		t.Errorf("authorize user = %q, want pedro-sp (trimmed)", got)
+	}
+}
+
+func TestNew_rejectsIDOnlyPrincipal(t *testing.T) {
+	t.Setenv(runtimesocket.ServicePrincipalIDEnv, "0b6f7f0e-0000-4000-8000-000000000001")
+	_, err := New(Config{
+		Backend:   &scriptedBackend{},
+		KeiClient: &stubKeiClient{response: map[string]any{"decision": "allow"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), runtimesocket.ServicePrincipalNameEnv) {
+		t.Fatalf("New() error = %v, want a clear error naming %s", err, runtimesocket.ServicePrincipalNameEnv)
+	}
+}
+
+func TestNew_rejectsNameAndIDPrincipal(t *testing.T) {
+	t.Setenv(runtimesocket.ServicePrincipalIDEnv, "0b6f7f0e-0000-4000-8000-000000000001")
+	_, err := New(Config{
+		Backend:          &scriptedBackend{},
+		KeiClient:        &stubKeiClient{response: map[string]any{"decision": "allow"}},
+		ServicePrincipal: "pedro-sp",
+	})
+	if err == nil || !strings.Contains(err.Error(), "both set") {
+		t.Fatalf("New() error = %v, want the both-set error", err)
+	}
+}
+
 func TestChat_reasoningStripped(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "<thinking>let me think about this</thinking>\nhello there"},
