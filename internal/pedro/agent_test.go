@@ -117,6 +117,7 @@ func newTestAgent(t *testing.T, backend *scriptedBackend, policy middleware.Poli
 		Backend: backend,
 		Policy:  policy,
 		Tools:   []tools.Tool{tool},
+		Auditor: middleware.NewInMemoryAuditor(),
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -260,6 +261,7 @@ func TestChat_keiAllowPath(t *testing.T) {
 		Backend: backend,
 		Policy:  evaluator.NewKeiProxyEvaluator(stub, evaluator.WithToolRegistry(stubRegistrations{})),
 		Tools:   []tools.Tool{tool},
+		Auditor: middleware.NewInMemoryAuditor(),
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -396,6 +398,7 @@ func TestChat_keiUnreachable(t *testing.T) {
 		Backend:    backend,
 		SocketPath: "/nonexistent/kei-runtime.sock",
 		Tools:      []tools.Tool{tool},
+		Auditor:    middleware.NewInMemoryAuditor(),
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -440,6 +443,7 @@ func TestChat_toolNotRegistered(t *testing.T) {
 		Backend:    backend,
 		SocketPath: "/nonexistent/kei-runtime.sock",
 		Tools:      []tools.Tool{tool},
+		Auditor:    middleware.NewInMemoryAuditor(),
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -482,6 +486,7 @@ func TestChat_iterationLimit(t *testing.T) {
 		Policy:        allowEvaluator(),
 		Tools:         []tools.Tool{tool},
 		MaxIterations: 2,
+		Auditor:       middleware.NewInMemoryAuditor(),
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)

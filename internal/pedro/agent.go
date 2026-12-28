@@ -55,6 +55,10 @@ type Config struct {
 	Tools []tools.Tool
 	// Logger is used by the Kei evaluator. Defaults to slog.Default().
 	Logger *slog.Logger
+	// Auditor receives tool-call audit records. Zero means a slog-backed
+	// auditor that logs records and retains nothing; tests pass
+	// middleware.NewInMemoryAuditor().
+	Auditor middleware.Auditor
 
 	// Backend, when set, is used as-is instead of building one from
 	// ModelEndpoint and ModelName. Intended for tests.
@@ -145,9 +149,14 @@ func New(cfg Config) (*Agent, error) {
 			evaluator.WithLogger(cfg.Logger))
 	}
 
+	auditor := cfg.Auditor
+	if auditor == nil {
+		auditor = slogAuditor{logger: cfg.Logger}
+	}
+
 	toolClient := middleware.NewAuditedToolClient(source, tools.NewRegistryExecutor(registry).Execute).
 		WithPolicy(policy).
-		WithAuditor(middleware.NewInMemoryAuditor())
+		WithAuditor(auditor)
 
 	exec := executor.NewInferenceExecutor(executor.InferenceExecutorConfig{
 		Backend:       backend,
