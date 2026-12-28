@@ -110,6 +110,17 @@ func New(cfg Config) (*Agent, error) {
 
 	registry := tools.NewToolRegistry()
 	for _, t := range cfg.Tools {
+		if gt, ok := t.(tools.GovernedTool); ok {
+			scope := gt.KeiScope()
+			registry.Register(t, tools.KeiToolRegistration{
+				Service:              scope.Service,
+				Source:               scope.Source,
+				OperationClass:       scope.OperationClass,
+				RequiredCapabilities: scope.RequiredCapabilities,
+				ResourceTypes:        scope.ResourceTypes,
+			})
+			continue
+		}
 		registry.Register(t)
 	}
 

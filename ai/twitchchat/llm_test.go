@@ -49,7 +49,7 @@ func (allowPolicy) Evaluate(string, map[string]any, middleware.CallerContext) mi
 
 type stubTool struct{}
 
-func (stubTool) Name() string        { return "web.search" }
+func (stubTool) Name() string        { return "web_search" }
 func (stubTool) Description() string { return "stub tool" }
 func (stubTool) Execute(context.Context, map[string]any) (*tools.Result, error) {
 	return &tools.Result{Success: true, Output: "ok"}, nil

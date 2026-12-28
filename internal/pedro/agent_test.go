@@ -120,7 +120,7 @@ func TestNew_validation(t *testing.T) {
 
 func TestChat_plainReply(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "hello there"}}}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web.search"})
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -146,7 +146,7 @@ func TestChat_plainReply(t *testing.T) {
 
 func TestChat_historyIsPassed(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{{Content: "again"}}}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web.search"})
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
 
 	history := []llm.Message{
 		{Role: llm.RoleUser, Content: "earlier question"},
@@ -169,9 +169,9 @@ func TestChat_historyIsPassed(t *testing.T) {
 }
 
 func TestChat_toolCallAllowed(t *testing.T) {
-	tool := &fakeTool{name: "web.search"}
+	tool := &fakeTool{name: "web_search"}
 	backend := &scriptedBackend{responses: []*llm.Response{
-		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web.search", Args: map[string]any{"query": "go 1.27"}}}},
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go 1.27"}}}},
 		{Content: "Go 1.27 shipped last month."},
 	}}
 	agent := newTestAgent(t, backend, allowEvaluator(), tool)
@@ -208,7 +208,7 @@ func TestChat_reasoningStripped(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "<thinking>let me think about this</thinking>\nhello there"},
 	}}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web.search"})
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
 
 	got, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -226,7 +226,7 @@ func TestChat_reasoningParseFailure(t *testing.T) {
 	backend := &scriptedBackend{responses: []*llm.Response{
 		{Content: "<thinking>never closed"},
 	}}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web.search"})
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
 
 	_, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -239,7 +239,7 @@ func TestChat_reasoningParseFailure(t *testing.T) {
 
 func TestChat_backendError(t *testing.T) {
 	backend := &scriptedBackend{err: errors.New("llm down")}
-	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web.search"})
+	agent := newTestAgent(t, backend, allowEvaluator(), &fakeTool{name: "web_search"})
 
 	_, err := agent.Chat(context.Background(), ChatRequest{
 		SystemPrompt: "you are pedro",
@@ -251,9 +251,9 @@ func TestChat_backendError(t *testing.T) {
 }
 
 func TestChat_toolDenied(t *testing.T) {
-	tool := &fakeTool{name: "web.search"}
+	tool := &fakeTool{name: "web_search"}
 	backend := &scriptedBackend{responses: []*llm.Response{
-		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web.search", Args: map[string]any{"query": "go"}}}},
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
 		{Content: "I could not look that up right now."},
 	}}
 	denier := &fakeEvaluator{decision: middleware.Decision{Action: middleware.ActionDeny, Reason: "no permit"}}
@@ -286,15 +286,15 @@ func TestChat_toolDenied(t *testing.T) {
 	if records[0].Decision != string(middleware.ActionDeny) {
 		t.Errorf("audit decision = %q, want deny", records[0].Decision)
 	}
-	if records[0].ToolName != "web.search" {
-		t.Errorf("audit tool = %q, want web.search", records[0].ToolName)
+	if records[0].ToolName != "web_search" {
+		t.Errorf("audit tool = %q, want web_search", records[0].ToolName)
 	}
 }
 
 func TestChat_keiUnreachable(t *testing.T) {
-	tool := &fakeTool{name: "web.search"}
+	tool := &fakeTool{name: "web_search"}
 	backend := &scriptedBackend{responses: []*llm.Response{
-		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web.search", Args: map[string]any{"query": "go"}}}},
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "web_search", Args: map[string]any{"query": "go"}}}},
 		{Content: "Sorry, I cannot check that right now."},
 	}}
 	// Real Kei proxy evaluator pointed at a socket that does not exist:
@@ -331,11 +331,11 @@ func TestChat_keiUnreachable(t *testing.T) {
 }
 
 func TestChat_iterationLimit(t *testing.T) {
-	tool := &fakeTool{name: "web.search"}
+	tool := &fakeTool{name: "web_search"}
 	backend := &scriptedBackend{responses: []*llm.Response{
-		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "web.search", Args: map[string]any{"query": "a"}}}},
-		{ToolCalls: []llm.ToolCall{{ID: "c2", Name: "web.search", Args: map[string]any{"query": "b"}}}},
-		{ToolCalls: []llm.ToolCall{{ID: "c3", Name: "web.search", Args: map[string]any{"query": "c"}}}},
+		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "web_search", Args: map[string]any{"query": "a"}}}},
+		{ToolCalls: []llm.ToolCall{{ID: "c2", Name: "web_search", Args: map[string]any{"query": "b"}}}},
+		{ToolCalls: []llm.ToolCall{{ID: "c3", Name: "web_search", Args: map[string]any{"query": "c"}}}},
 	}}
 	agent, err := New(Config{
 		Backend:       backend,
