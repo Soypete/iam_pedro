@@ -442,13 +442,17 @@ func TestChat_toolDenied(t *testing.T) {
 	if len(tool.calls) != 0 {
 		t.Errorf("tool calls = %d, want 0 (denied)", len(tool.calls))
 	}
-	// The denial must be fed back to the model as a tool result.
+	// The model gets a generic "tool unavailable", never the policy detail:
+	// the detail could be repeated in public chat.
 	toolMsgs := backend.requests[1].Messages
 	last := toolMsgs[len(toolMsgs)-1]
-	if last.Role != llm.RoleTool || !strings.Contains(last.Content, "denied") {
-		t.Errorf("tool result fed back = %+v, want a denial", last)
+	if last.Role != llm.RoleTool || !strings.Contains(last.Content, "tool unavailable") {
+		t.Errorf("tool result fed back = %+v, want a generic tool unavailable", last)
 	}
-	// The denial must be audited.
+	if strings.Contains(last.Content, "no permit") {
+		t.Errorf("tool result fed back = %+v, must not contain the policy detail", last)
+	}
+	// The full denial must still be audited.
 	records := agent.AuditRecords(middleware.AuditFilter{})
 	if len(records) != 1 {
 		t.Fatalf("audit records = %d, want 1", len(records))
@@ -458,6 +462,9 @@ func TestChat_toolDenied(t *testing.T) {
 	}
 	if records[0].ToolName != "web_search" {
 		t.Errorf("audit tool = %q, want web_search", records[0].ToolName)
+	}
+	if !strings.Contains(records[0].Error, "no permit") {
+		t.Errorf("audit error = %q, want the full policy detail", records[0].Error)
 	}
 }
 

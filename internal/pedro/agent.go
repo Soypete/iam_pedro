@@ -190,9 +190,11 @@ func New(cfg Config) (*Agent, error) {
 		WithAuditor(auditor)
 
 	exec := executor.NewInferenceExecutor(executor.InferenceExecutorConfig{
-		Backend:       backend,
-		Registry:      registry,
-		ToolExec:      toolClient,
+		Backend:  backend,
+		Registry: registry,
+		// The model only ever sees a generic "tool unavailable" on a
+		// policy denial; the Kei detail stays in the audit record.
+		ToolExec:      genericDenyExecutor{inner: toolClient},
 		Formatter:     toolformat.GetFormatter(backend.ModelName()),
 		MaxIterations: maxIterations,
 	})
