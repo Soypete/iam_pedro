@@ -1,0 +1,19 @@
+[
+  {
+    "schema": "kei.tool-definition/v1",
+    "name": "history_search",
+    "description": "Search what was said earlier in this Twitch channel: recent chat from this stream, then summaries of past streams. Use it when someone asks what was discussed before.",
+    "service": "history",
+    "permission": "history.search.read",
+    "version": "1",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {"type": "string", "description": "What to look for in this channel's chat history"}
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    },
+    "binding": {"connector_id": "pedro-in-process"}
+  }
+]

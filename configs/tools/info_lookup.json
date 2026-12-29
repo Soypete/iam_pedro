@@ -1,0 +1,20 @@
+[
+  {
+    "schema": "kei.tool-definition/v1",
+    "name": "info_lookup",
+    "description": "Look up SoyPeteTech's own facts: links (YouTube, socials, GitHub), the stream schedule, current projects, and the podcast. Use it instead of guessing.",
+    "service": "info",
+    "permission": "info.lookup.read",
+    "version": "1",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "topic": {"type": "string", "enum": ["links", "podcast", "projects", "schedule"], "description": "Which set of facts to look up"},
+        "key": {"type": "string", "description": "Optional: one fact within the topic, for example youtube"}
+      },
+      "required": ["topic"],
+      "additionalProperties": false
+    },
+    "binding": {"connector_id": "pedro-in-process"}
+  }
+]
