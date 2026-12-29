@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -114,17 +113,10 @@ func (h *historySearch) Execute(ctx context.Context, args map[string]any) (*aw.R
 
 	var (
 		out      historyOut
-		used     int
 		failures int
 		stores   int
 	)
-	add := func(cost int) bool {
-		if used+cost > h.totalRunes {
-			return false
-		}
-		used += cost
-		return true
-	}
+	budget := newRuneBudget(h.totalRunes)
 	if h.live != nil {
 		stores++
 		msgs, err := h.live.Search(ctx, channel, vec, h.results)
@@ -136,7 +128,7 @@ func (h *historySearch) Execute(ctx context.Context, args map[string]any) (*aw.R
 			if !m.Time.IsZero() {
 				hit.Time = m.Time.UTC().Format(time.RFC3339)
 			}
-			if !add(len([]rune(hit.User)) + len([]rune(hit.Text))) {
+			if !budget.take(hit.User, hit.Text) {
 				break
 			}
 			out.Live = append(out.Live, hit)
@@ -153,7 +145,7 @@ func (h *historySearch) Execute(ctx context.Context, args map[string]any) (*aw.R
 			if !s.CreatedAt.IsZero() {
 				hit.Date = s.CreatedAt.UTC().Format(time.DateOnly)
 			}
-			if !add(len([]rune(hit.Concept)) + len([]rune(hit.Summary))) {
+			if !budget.take(hit.Concept, hit.Summary) {
 				break
 			}
 			out.Archive = append(out.Archive, hit)
@@ -162,9 +154,5 @@ func (h *historySearch) Execute(ctx context.Context, args map[string]any) (*aw.R
 	if failures == stores {
 		return fail("history search failed"), nil
 	}
-	b, err := json.Marshal(out)
-	if err != nil {
-		return fail("encode history"), nil
-	}
-	return &aw.Result{Success: true, Output: string(b)}, nil
+	return jsonResult(out), nil
 }

@@ -3,7 +3,6 @@ package tools
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -162,24 +161,19 @@ func (l *infoLookup) Execute(_ context.Context, args map[string]any) (*aw.Result
 	}
 	key := stringArg(args, "key")
 	out := infoOut{Topic: name}
-	used := 0
+	budget := newRuneBudget(l.maxRunes)
 	for _, f := range topic.Facts {
 		if f.Value == "" || (key != "" && f.Key != key) {
 			continue
 		}
-		cost := len([]rune(f.Key)) + len([]rune(f.Value))
-		if used+cost > l.maxRunes {
+		value := ai.TruncateRunes(f.Value, l.maxRunes)
+		if !budget.take(f.Key, value) {
 			break
 		}
-		used += cost
-		out.Facts = append(out.Facts, infoFactOut{Key: f.Key, Value: ai.TruncateRunes(f.Value, l.maxRunes)})
+		out.Facts = append(out.Facts, infoFactOut{Key: f.Key, Value: value})
 	}
 	if len(out.Facts) == 0 {
 		out.Note = notRecorded
 	}
-	b, err := json.Marshal(out)
-	if err != nil {
-		return fail("encode facts"), nil
-	}
-	return &aw.Result{Success: true, Output: string(b)}, nil
+	return jsonResult(out), nil
 }

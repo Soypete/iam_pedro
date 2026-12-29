@@ -210,19 +210,15 @@ func (g *githubRead) Execute(ctx context.Context, args map[string]any) (*aw.Resu
 		return fail(err.Error()), nil
 	}
 	g.capItems(&out)
-	b, err := json.Marshal(out)
-	if err != nil {
-		return fail("encode github result"), nil
-	}
-	return &aw.Result{Success: true, Output: string(b)}, nil
+	return jsonResult(out), nil
 }
 
-// capItems keeps the listed items within the output cap.
+// capItems keeps the readme and listed items within the output cap.
 func (g *githubRead) capItems(out *ghOut) {
-	used := len([]rune(out.Readme))
+	budget := newRuneBudget(g.maxRunes)
+	budget.take(out.Readme) // already truncated to maxRunes
 	for i, it := range out.Items {
-		used += len([]rune(it.Title)) + len([]rune(it.URL)) + len([]rune(it.Author)) + len(it.SHA) + len(it.Date)
-		if used > g.maxRunes {
+		if !budget.take(it.Title, it.URL, it.Author, it.SHA, it.Date) {
 			out.Items = out.Items[:i]
 			return
 		}
