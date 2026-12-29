@@ -48,8 +48,28 @@ type Message struct {
 	Time      time.Time   // when the message was sent
 }
 
-// validateMessage checks that msg is well-formed for storage: it has an ID,
-// channel, and stream ID; a non-empty embedding of exactly dim dimensions (an
+// invalidChannelChars are the characters a channel name may not contain: ':'
+// separates the parts of a live-store key, and the rest are Redis glob syntax.
+// Either would let a per-channel SCAN MATCH reach another channel's keys (a
+// scan for channel "a" would match channel "a:b"). Twitch logins are
+// [a-z0-9_], so no real channel is rejected.
+const invalidChannelChars = ":*?[]\\"
+
+// validChannel reports an error for an empty channel name or one containing
+// any of invalidChannelChars. Every live-store entry point that takes a
+// channel checks it, so a channel's keys never overlap another's.
+func validChannel(channel string) error {
+	if channel == "" {
+		return fmt.Errorf("channel is required")
+	}
+	if i := strings.IndexAny(channel, invalidChannelChars); i >= 0 {
+		return fmt.Errorf("channel %q contains %q, which is not allowed", channel, channel[i])
+	}
+	return nil
+}
+
+// validateMessage checks that msg is well-formed for storage: it has an ID, a
+// valid channel (see validChannel), and a stream ID; a non-empty embedding of exactly dim dimensions (an
 // empty embedding is allowed and stored unsearchable, matching the archive);
 // and concept IDs that are all non-empty and valid. On success it rewrites
 // msg.Concepts with the canonical form, but on a clone (slices.Clone), so the
@@ -58,8 +78,8 @@ func validateMessage(msg *Message, dim int) error {
 	if msg.ID == "" {
 		return fmt.Errorf("message ID is required")
 	}
-	if msg.Channel == "" {
-		return fmt.Errorf("message channel is required")
+	if err := validChannel(msg.Channel); err != nil {
+		return fmt.Errorf("message %s: %w", msg.ID, err)
 	}
 	if msg.StreamID == "" {
 		return fmt.Errorf("message stream ID is required")

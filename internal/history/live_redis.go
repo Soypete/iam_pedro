@@ -153,6 +153,9 @@ func (s *RedisLiveStore) Add(ctx context.Context, msg Message) error {
 // embedding, up to limit. Only this channel's vector set is searched. An ID
 // whose hash is missing is skipped and pruned from the channel and vector sets.
 func (s *RedisLiveStore) Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Message, error) {
+	if err := validChannel(channel); err != nil {
+		return nil, err
+	}
 	if len(embedding) == 0 {
 		return nil, nil
 	}
@@ -188,6 +191,9 @@ func (s *RedisLiveStore) Search(ctx context.Context, channel string, embedding [
 // whose hash is missing is skipped and pruned from the stream, channel and
 // vector sets; the Compactor reads through here, so compaction prunes too.
 func (s *RedisLiveStore) StreamMessages(ctx context.Context, channel, streamID string) ([]Message, error) {
+	if err := validChannel(channel); err != nil {
+		return nil, err
+	}
 	if streamID == "" {
 		return nil, nil
 	}
@@ -251,6 +257,9 @@ func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID s
 // holds every message. Each of the user's messages has its hash deleted and its
 // ID removed from the vector, channel and stream sets.
 func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (int, error) {
+	if err := validChannel(channel); err != nil {
+		return 0, err
+	}
 	user = NormalizeUser(user)
 	ids, err := s.scanMessageIDs(ctx, channel)
 	if err != nil {
@@ -288,8 +297,10 @@ func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (
 // scanMessageIDs returns the IDs of every message hash in this channel, using
 // SCAN with a MATCH on the channel's message-key prefix, so only that channel's
 // keys come back. SCAN may return a key more than once; the IDs are deduplicated.
-// Channel names never contain ':' (Twitch logins are [a-z0-9_]), so the prefix
-// cannot match another channel's keys.
+// The caller has checked channel with validChannel, so it has no ':' and the
+// prefix cannot match another channel's keys. As a second guard, a scanned ID
+// containing ':' is skipped: it could only come from a key of some other
+// channel whose name starts with this one followed by ':'.
 func (s *RedisLiveStore) scanMessageIDs(ctx context.Context, channel string) ([]string, error) {
 	prefix := msgKey(channel, "")
 	match := escapeGlob(prefix) + "*"
@@ -303,7 +314,7 @@ func (s *RedisLiveStore) scanMessageIDs(ctx context.Context, channel string) ([]
 		}
 		for _, key := range page {
 			id := strings.TrimPrefix(key, prefix)
-			if _, dup := seen[id]; dup || id == "" {
+			if _, dup := seen[id]; dup || id == "" || strings.Contains(id, ":") {
 				continue
 			}
 			seen[id] = struct{}{}

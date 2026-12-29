@@ -841,6 +841,70 @@ func TestRedisLiveStore_DeleteUserScanError(t *testing.T) {
 	}
 }
 
+// TestRedisLiveStore_DeleteUserStaysInChannel: a SCAN for channel "a" matches
+// keys of a channel "a:b". Such a channel can't be stored (validChannel rejects
+// ':'), but if its keys exist, DeleteUser("a", ...) must still leave them alone.
+func TestRedisLiveStore_DeleteUserStaysInChannel(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	m := testMsg("x", "alice", "s1", []float32{1, 0}, time.Now())
+	m.Channel = "a"
+	if err := store.Add(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	// Write channel "a:b"'s message directly: Add would reject the name.
+	foreign := msgKey("a:b", "x")
+	f.HSet(ctx, foreign, "user", "alice", "stream_id", "s1")
+	f.VAdd(ctx, vecKey("a:b"), "x", toVector([]float32{1, 0}))
+
+	removed, err := store.DeleteUser(ctx, "a", "alice")
+	if err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("expected 1 message removed, got %d", removed)
+	}
+	if f.hashExists(msgKey("a", "x")) {
+		t.Error("channel a's message must be deleted")
+	}
+	if !f.hashExists(foreign) || !f.vecHas(vecKey("a:b"), "x") {
+		t.Error("channel a:b's message must survive DeleteUser on channel a")
+	}
+}
+
+// TestRedisLiveStore_RejectsInvalidChannel: every entry point that takes a
+// channel rejects an empty name, ':' and the glob characters.
+func TestRedisLiveStore_RejectsInvalidChannel(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	for _, ch := range []string{"", "a:b", "a*", "a?", "a[b", "a]", `a\b`} {
+		m := testMsg("m1", "u", "s1", []float32{1, 0}, time.Now())
+		m.Channel = ch
+		if err := store.Add(ctx, m); err == nil {
+			t.Errorf("Add: expected an error for channel %q", ch)
+		}
+		if _, err := store.Search(ctx, ch, []float32{1, 0}, 5); err == nil {
+			t.Errorf("Search: expected an error for channel %q", ch)
+		}
+		if _, err := store.StreamMessages(ctx, ch, "s1"); err == nil {
+			t.Errorf("StreamMessages: expected an error for channel %q", ch)
+		}
+		if _, err := store.DeleteUser(ctx, ch, "u"); err == nil {
+			t.Errorf("DeleteUser: expected an error for channel %q", ch)
+		}
+	}
+	if len(f.scanCalls) != 0 {
+		t.Errorf("an invalid channel must be rejected before any SCAN, got %d calls", len(f.scanCalls))
+	}
+	if err := validChannel("soypetetech_2"); err != nil {
+		t.Errorf("a Twitch login must be valid: %v", err)
+	}
+}
+
 func TestEscapeGlob(t *testing.T) {
 	if got, want := escapeGlob(`a*b?c[d]e\f`), `a\*b\?c\[d\]e\\f`; got != want {
 		t.Errorf("escapeGlob = %q, want %q", got, want)
