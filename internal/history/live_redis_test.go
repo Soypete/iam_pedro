@@ -1,10 +1,10 @@
 package history
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"bytes"
 	"log/slog"
 	"math"
 	"os"
@@ -36,6 +36,7 @@ type fakeRedis struct {
 	scanCalls       []scanCall
 	scanErr         error
 	vremErrs        map[string]error // VRem error by element
+	afterScan       func()           // runs once the SCAN returns its last page
 	closed          bool
 }
 
@@ -94,6 +95,17 @@ func (f *fakeRedis) hashExists(key string) bool {
 // uses path.Match, which handles '*' and '\\' escapes like Redis for keys
 // without '/'.
 func (f *fakeRedis) Scan(ctx context.Context, cursor uint64, match string, count int64) *redis.ScanCmd {
+	cmd := f.scan(ctx, cursor, match, count)
+	// Fire after the last page only: the fake's cursor is an offset into the
+	// sorted keys, so deleting a key mid-scan would shift it, which real SCAN
+	// (which returns every key present for the whole scan) does not do.
+	if _, next := cmd.Val(); next == 0 && f.afterScan != nil {
+		f.afterScan()
+	}
+	return cmd
+}
+
+func (f *fakeRedis) scan(ctx context.Context, cursor uint64, match string, count int64) *redis.ScanCmd {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.scanCalls = append(f.scanCalls, scanCall{match: match, count: count})
@@ -792,8 +804,8 @@ func TestRedisLiveStore_DeleteUserAfterChannelSetEvicted(t *testing.T) {
 		t.Fatalf("expected the SCAN cursor loop to take several pages, got %d calls", len(f.scanCalls))
 	}
 	for _, c := range f.scanCalls {
-		if c.match != wantMatch || c.count <= 0 {
-			t.Errorf("expected SCAN MATCH %q with a COUNT, got %+v", wantMatch, c)
+		if c.match != wantMatch || c.count != scanCount {
+			t.Errorf("expected SCAN MATCH %q COUNT %d, got %+v", wantMatch, scanCount, c)
 		}
 	}
 }
@@ -826,6 +838,38 @@ func TestRedisLiveStore_DeleteUserAfterChannelSetRecreated(t *testing.T) {
 	}
 	if f.vecHas(vecKey("soypetetech"), "a1") || f.vecHas(vecKey("soypetetech"), "a2") {
 		t.Error("alice's vectors must be removed")
+	}
+}
+
+// TestRedisLiveStore_DeleteUserHashGoneAfterScan: a hash SCAN returned can
+// expire before DeleteUser reads it. DeleteUser skips it without error, does
+// not count it, and still deletes the user's other messages.
+func TestRedisLiveStore_DeleteUserHashGoneAfterScan(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("a1", "alice", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("a2", "alice", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	f.afterScan = func() { f.dropHash(msgKey("soypetetech", "a1")) }
+
+	removed, err := store.DeleteUser(ctx, "soypetetech", "alice")
+	if err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("expected 1 message removed (a1 expired after the scan), got %d", removed)
+	}
+	if f.hashExists(msgKey("soypetetech", "a2")) {
+		t.Error("a2 must be deleted")
+	}
+	// DeleteUser skips a gone hash without pruning it; reads prune.
+	if !f.setHas(channelSetKey("soypetetech"), "a1") {
+		t.Error("DeleteUser is documented not to prune a hash that is already gone")
 	}
 }
 
