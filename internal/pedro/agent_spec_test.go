@@ -150,3 +150,13 @@ func TestNew_optionsOverrideConfig(t *testing.T) {
 		t.Errorf("registered %v, want only info_lookup", reg.sent)
 	}
 }
+
+func TestNew_zeroOptionIsIgnored(t *testing.T) {
+	agent, err := New(Config{Backend: &scriptedBackend{}, KeiClient: allowClient(), Channel: "soypetetech"}, Option{})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if agent.channel != "soypetetech" {
+		t.Errorf("channel = %q, want soypetetech", agent.channel)
+	}
+}

@@ -177,7 +177,9 @@ type Agent struct {
 // is not fatal (Kei then denies those tools as unregistered).
 func New(cfg Config, opts ...Option) (*Agent, error) {
 	for _, opt := range opts {
-		opt(&cfg)
+		if opt.apply != nil {
+			opt.apply(&cfg)
+		}
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -345,17 +347,22 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 
 // Option adjusts a Config before New builds the agent. Options let a
 // caller that does not own the Config (cli/twitch, through
-// twitchchat.SetupWithStreamConfig) supply the tools and channel.
-type Option func(*Config)
+// twitchchat.SetupWithStreamConfig) supply the tools and channel. The set
+// is closed: only WithTools and WithChannel exist, so no entry point can
+// use an Option to replace Pedro's Kei client, subject, tool registrar or
+// auditor.
+type Option struct {
+	apply func(*Config)
+}
 
 // WithTools replaces Config.Tools.
 func WithTools(t ...tools.Tool) Option {
-	return func(c *Config) { c.Tools = t }
+	return Option{apply: func(c *Config) { c.Tools = t }}
 }
 
 // WithChannel sets Config.Channel.
 func WithChannel(channel string) Option {
-	return func(c *Config) { c.Channel = channel }
+	return Option{apply: func(c *Config) { c.Channel = channel }}
 }
 
 // ChatRequest is one chat turn for the agent. Pedro's Kei identity (the
