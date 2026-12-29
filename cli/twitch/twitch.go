@@ -85,7 +85,7 @@ func main() {
 	}
 	defer closeTools()
 	twitchllm, err := twitchchat.SetupWithStreamConfig(llmPath, model, streamConfig, logger,
-		pedro.WithTools(chatTools...), pedro.WithChannel(twitchChannel))
+		pedro.WithTools(chatTools...), pedro.WithChannel(twitchirc.Channel))
 	if err != nil {
 		logger.Error("failed to setup twitch LLM", "error", err.Error())
 		os.Exit(1)
@@ -198,10 +198,6 @@ func main() {
 	}()
 	Shutdown(ctx, wg, irc, stop, logger)
 }
-
-// twitchChannel is the channel Pedro serves (twitch.peteTwitchChannel). It
-// scopes history_search through the caller context.
-const twitchChannel = "soypetetech"
 
 // setupChatTools builds Pedro's template tools. history_search is added
 // only when HISTORY_EMBEDDINGS_URL (an OpenAI-compatible base such as
