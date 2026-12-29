@@ -168,23 +168,9 @@ func (s *RedisLiveStore) Search(ctx context.Context, channel string, embedding [
 		return nil, fmt.Errorf("vector search: %w", err)
 	}
 
-	msgs := make([]Message, 0, len(ids))
-	for _, id := range ids {
-		m, err := s.loadMessage(ctx, channel, id)
-		if err != nil {
-			if errors.Is(err, errMessageNotFound) {
-				// Expired or missing; skip it. The stream ID is unknown
-				// without the hash, so only the channel-wide sets are pruned.
-				if err := s.pruneStale(ctx, channel, "", id); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			return nil, err
-		}
-		msgs = append(msgs, m)
-	}
-	return msgs, nil
+	// The stream ID of a stale ID is unknown without its hash, so only the
+	// channel-wide sets are pruned.
+	return s.loadIndexed(ctx, channel, "", ids)
 }
 
 // StreamMessages returns all live messages for a stream, oldest first. An ID
@@ -203,19 +189,9 @@ func (s *RedisLiveStore) StreamMessages(ctx context.Context, channel, streamID s
 		return nil, fmt.Errorf("list stream ids: %w", err)
 	}
 
-	msgs := make([]Message, 0, len(ids))
-	for _, id := range ids {
-		m, err := s.loadMessage(ctx, channel, id)
-		if err != nil {
-			if errors.Is(err, errMessageNotFound) {
-				if err := s.pruneStale(ctx, channel, streamID, id); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			return nil, err
-		}
-		msgs = append(msgs, m)
+	msgs, err := s.loadIndexed(ctx, channel, streamID, ids)
+	if err != nil {
+		return nil, err
 	}
 	sort.Slice(msgs, func(i, j int) bool { return msgs[i].Time.Before(msgs[j].Time) })
 	return msgs, nil
@@ -360,17 +336,30 @@ func (s *RedisLiveStore) unindex(ctx context.Context, channel, streamID, id stri
 	return nil
 }
 
-// pruneStale drops the index entries of a message whose hash is missing. The
-// channel ID set and the vector set have their TTL refreshed on every Add, so
-// while a channel stays active they would otherwise keep the IDs of messages
-// that expired without being compacted. Add writes the hash and its index
-// entries in one MULTI/EXEC, so a missing hash means the message is gone, not
-// half-written. A prune failure is returned like any other Redis error.
-func (s *RedisLiveStore) pruneStale(ctx context.Context, channel, streamID, id string) error {
-	if err := s.unindex(ctx, channel, streamID, id); err != nil {
-		return fmt.Errorf("prune stale id %s: %w", id, err)
+// loadIndexed loads the messages for ids, which the caller read from one of
+// the channel's indexes, in order. An ID whose hash is missing is skipped and
+// its index entries are pruned: the channel ID set and the vector set have
+// their TTL refreshed on every Add, so while a channel stays active they would
+// otherwise keep the IDs of messages that expired without being compacted.
+// streamID, when set, also prunes that stream's ID set. Add writes the hash and
+// its index entries in one MULTI/EXEC, so a missing hash means the message is
+// gone, not half-written. Any other load error is returned.
+func (s *RedisLiveStore) loadIndexed(ctx context.Context, channel, streamID string, ids []string) ([]Message, error) {
+	msgs := make([]Message, 0, len(ids))
+	for _, id := range ids {
+		m, err := s.loadMessage(ctx, channel, id)
+		if err != nil {
+			if errors.Is(err, errMessageNotFound) {
+				if err := s.unindex(ctx, channel, streamID, id); err != nil {
+					return nil, fmt.Errorf("prune stale id %s: %w", id, err)
+				}
+				continue
+			}
+			return nil, err
+		}
+		msgs = append(msgs, m)
 	}
-	return nil
+	return msgs, nil
 }
 
 // loadMessage reads a single message hash. A missing (expired) hash yields
