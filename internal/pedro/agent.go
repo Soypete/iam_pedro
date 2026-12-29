@@ -175,7 +175,10 @@ type Agent struct {
 // tool call is denied but Chat still works without tools. New registers the
 // SpecTool manifest with kei-proxy once; a failed registration is logged and
 // is not fatal (Kei then denies those tools as unregistered).
-func New(cfg Config) (*Agent, error) {
+func New(cfg Config, opts ...Option) (*Agent, error) {
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -338,6 +341,21 @@ func New(cfg Config) (*Agent, error) {
 		turnTimeout: turnTimeout,
 		logger:      cfg.Logger,
 	}, nil
+}
+
+// Option adjusts a Config before New builds the agent. Options let a
+// caller that does not own the Config (cli/twitch, through
+// twitchchat.SetupWithStreamConfig) supply the tools and channel.
+type Option func(*Config)
+
+// WithTools replaces Config.Tools.
+func WithTools(t ...tools.Tool) Option {
+	return func(c *Config) { c.Tools = t }
+}
+
+// WithChannel sets Config.Channel.
+func WithChannel(channel string) Option {
+	return func(c *Config) { c.Channel = channel }
 }
 
 // ChatRequest is one chat turn for the agent. Pedro's Kei identity (the

@@ -31,7 +31,7 @@ func Setup(llmPath string, modelName string, logger *logging.Logger) (*Client, e
 }
 
 // SetupWithStreamConfig creates a new twitch chat bot with optional stream context configuration.
-func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath string, logger *logging.Logger) (*Client, error) {
+func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath string, logger *logging.Logger, opts ...pedro.Option) (*Client, error) {
 	if logger == nil {
 		logger = logging.Default()
 	}
@@ -60,7 +60,7 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 		// search) plus the final reply, then stop.
 		MaxIterations: 2,
 		Logger:        logger.Logger,
-	})
+	}, opts...)
 	if err != nil {
 		logger.Error("failed to create pedro agent", "error", err.Error())
 		return nil, fmt.Errorf("failed to create pedro agent: %w", err)

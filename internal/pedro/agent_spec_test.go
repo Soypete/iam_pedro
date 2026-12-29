@@ -130,3 +130,23 @@ func TestChat_specToolGetsChannelFromCaller(t *testing.T) {
 		t.Errorf("caller viewer = %q, want viewer1", md["viewer"])
 	}
 }
+
+func TestNew_optionsOverrideConfig(t *testing.T) {
+	tool := newSpecTool("info_lookup")
+	reg := &fakeRegistrar{}
+	agent, err := New(Config{
+		Backend:       &scriptedBackend{},
+		KeiClient:     allowClient(),
+		Tools:         []tools.Tool{&fakeTool{name: "web_search"}},
+		ToolRegistrar: reg,
+	}, WithTools(tool), WithChannel("soypetetech"))
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if agent.channel != "soypetetech" {
+		t.Errorf("channel = %q, want soypetetech", agent.channel)
+	}
+	if len(reg.sent) != 1 || len(reg.sent[0]) != 1 || reg.sent[0][0].Name != "info_lookup" {
+		t.Errorf("registered %v, want only info_lookup", reg.sent)
+	}
+}
