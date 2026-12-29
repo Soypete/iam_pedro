@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -21,6 +22,8 @@ const (
 	defaultLiveTTL = 48 * time.Hour
 	// keyPrefix namespaces all live-store keys.
 	keyPrefix = "pedro:live"
+	// scanCount is the COUNT hint DeleteUser passes to each SCAN call.
+	scanCount = 500
 )
 
 // redisClient is the subset of the go-redis client used by RedisLiveStore. It
@@ -34,6 +37,7 @@ type redisClient interface {
 	SAdd(ctx context.Context, key string, values ...interface{}) *redis.IntCmd
 	SMembers(ctx context.Context, key string) *redis.StringSliceCmd
 	SRem(ctx context.Context, key string, members ...interface{}) *redis.IntCmd
+	Scan(ctx context.Context, cursor uint64, match string, count int64) *redis.ScanCmd
 	VAdd(ctx context.Context, key, element string, val redis.Vector) *redis.BoolCmd
 	VRem(ctx context.Context, key, element string) *redis.BoolCmd
 	VSimWithArgs(ctx context.Context, key string, val redis.Vector, args *redis.VSimArgs) *redis.StringSliceCmd
@@ -239,11 +243,18 @@ func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID s
 // DeleteUser removes all live messages authored by user in this channel,
 // matching the username case-insensitively (both sides go through
 // NormalizeUser). It returns the number of messages removed.
+//
+// It finds the messages by scanning the channel's message keys (SCAN with
+// MATCH and COUNT, never KEYS), not by reading the channel ID set. Under
+// allkeys-lru that set can be evicted while the hashes and vectors remain, and
+// the next Add recreates it holding only new IDs, so the set cannot show it
+// holds every message. Each of the user's messages has its hash deleted and its
+// ID removed from the vector, channel and stream sets.
 func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (int, error) {
 	user = NormalizeUser(user)
-	ids, err := s.client.SMembers(ctx, channelSetKey(channel)).Result()
+	ids, err := s.scanMessageIDs(ctx, channel)
 	if err != nil {
-		return 0, fmt.Errorf("list channel ids: %w", err)
+		return 0, err
 	}
 
 	removed := 0
@@ -252,10 +263,7 @@ func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (
 		m, err := s.loadMessage(ctx, channel, id)
 		if err != nil {
 			if errors.Is(err, errMessageNotFound) {
-				if err := s.pruneStale(ctx, channel, "", id); err != nil {
-					return 0, err
-				}
-				continue
+				continue // expired since the scan returned it
 			}
 			return 0, err
 		}
@@ -275,6 +283,51 @@ func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (
 		}
 	}
 	return removed, nil
+}
+
+// scanMessageIDs returns the IDs of every message hash in this channel, using
+// SCAN with a MATCH on the channel's message-key prefix, so only that channel's
+// keys come back. SCAN may return a key more than once; the IDs are deduplicated.
+// Channel names never contain ':' (Twitch logins are [a-z0-9_]), so the prefix
+// cannot match another channel's keys.
+func (s *RedisLiveStore) scanMessageIDs(ctx context.Context, channel string) ([]string, error) {
+	prefix := msgKey(channel, "")
+	match := escapeGlob(prefix) + "*"
+	seen := make(map[string]struct{})
+	var ids []string
+	var cursor uint64
+	for {
+		page, next, err := s.client.Scan(ctx, cursor, match, scanCount).Result()
+		if err != nil {
+			return nil, fmt.Errorf("scan channel messages: %w", err)
+		}
+		for _, key := range page {
+			id := strings.TrimPrefix(key, prefix)
+			if _, dup := seen[id]; dup || id == "" {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+		if next == 0 {
+			return ids, nil
+		}
+		cursor = next
+	}
+}
+
+// escapeGlob escapes the characters Redis treats as glob syntax in a MATCH
+// pattern, so s is matched literally.
+func escapeGlob(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '*', '?', '[', ']', '\\':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // unindex removes id from the channel's vector set and channel ID set and, when

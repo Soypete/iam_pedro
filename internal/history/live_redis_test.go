@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -30,8 +31,20 @@ type fakeRedis struct {
 	pipelineExecs   int
 	pipelineExecErr error
 	delKeys         []string
+	scanCalls       []scanCall
+	scanErr         error
 	closed          bool
 }
+
+// scanCall records the MATCH pattern and COUNT hint of one SCAN call.
+type scanCall struct {
+	match string
+	count int64
+}
+
+// fakeScanPage caps how many keys one fake SCAN call returns, whatever the
+// COUNT hint, so tests walk the cursor loop across several pages.
+const fakeScanPage = 2
 
 func newFakeRedis() *fakeRedis {
 	return &fakeRedis{
@@ -55,6 +68,69 @@ func (f *fakeRedis) dropHash(key string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.hashes, key)
+}
+
+// evict removes any key, simulating TTL expiry or allkeys-lru eviction.
+func (f *fakeRedis) evict(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.hashes, key)
+	delete(f.sets, key)
+	delete(f.vectors, key)
+}
+
+// hashExists reports whether the hash at key exists.
+func (f *fakeRedis) hashExists(key string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.hashes[key]
+	return ok
+}
+
+// Scan walks every key in sorted order, using the cursor as an offset. MATCH
+// uses path.Match, which handles '*' and '\\' escapes like Redis for keys
+// without '/'.
+func (f *fakeRedis) Scan(ctx context.Context, cursor uint64, match string, count int64) *redis.ScanCmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scanCalls = append(f.scanCalls, scanCall{match: match, count: count})
+	cmd := redis.NewScanCmd(ctx, nil)
+	if f.scanErr != nil {
+		cmd.SetErr(f.scanErr)
+		return cmd
+	}
+	all := make(map[string]struct{})
+	for k := range f.hashes {
+		all[k] = struct{}{}
+	}
+	for k := range f.sets {
+		all[k] = struct{}{}
+	}
+	for k := range f.vectors {
+		all[k] = struct{}{}
+	}
+	keys := make([]string, 0, len(all))
+	for k := range all {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	end := int(cursor) + fakeScanPage
+	if end > len(keys) {
+		end = len(keys)
+	}
+	var page []string
+	for _, k := range keys[cursor:end] {
+		if ok, _ := path.Match(match, k); match == "" || ok {
+			page = append(page, k)
+		}
+	}
+	next := uint64(end)
+	if end == len(keys) {
+		next = 0
+	}
+	cmd.SetVal(page, next)
+	return cmd
 }
 
 // setHas reports whether member is in the set at key.
@@ -658,6 +734,122 @@ func TestRedisLiveStore_DeleteUser(t *testing.T) {
 	}
 }
 
+// TestRedisLiveStore_DeleteUserAfterChannelSetEvicted: with allkeys-lru the
+// channel ID set can be evicted while message hashes and vectors remain.
+// DeleteUser must still find and delete the user's live messages, and only in
+// the one channel.
+func TestRedisLiveStore_DeleteUserAfterChannelSetEvicted(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	for _, m := range []Message{
+		testMsg("a1", "alice", "s1", []float32{1, 0}, time.Now()),
+		testMsg("a2", "alice", "s2", []float32{0, 1}, time.Now()),
+		testMsg("a3", "alice", "s2", nil, time.Now()),
+		testMsg("b1", "bob", "s1", []float32{1, 1}, time.Now()),
+	} {
+		if err := store.Add(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := testMsg("o1", "alice", "s9", []float32{1, 0}, time.Now())
+	other.Channel = "otherchannel"
+	if err := store.Add(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	f.evict(channelSetKey("soypetetech"))
+
+	removed, err := store.DeleteUser(ctx, "soypetetech", "Alice")
+	if err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	if removed != 3 {
+		t.Errorf("expected 3 messages removed, got %d", removed)
+	}
+	for _, c := range []struct{ id, stream string }{{"a1", "s1"}, {"a2", "s2"}, {"a3", "s2"}} {
+		if f.hashExists(msgKey("soypetetech", c.id)) {
+			t.Errorf("hash for %s must be deleted", c.id)
+		}
+		assertPruned(t, f, "soypetetech", c.stream, c.id)
+	}
+	if !f.hashExists(msgKey("soypetetech", "b1")) || !f.vecHas(vecKey("soypetetech"), "b1") {
+		t.Error("bob's message must survive")
+	}
+	if !f.hashExists(msgKey("otherchannel", "o1")) || !f.vecHas(vecKey("otherchannel"), "o1") {
+		t.Error("alice's message in another channel must survive")
+	}
+
+	wantMatch := "pedro:live:msg:soypetetech:*"
+	if len(f.scanCalls) < 2 {
+		t.Fatalf("expected the SCAN cursor loop to take several pages, got %d calls", len(f.scanCalls))
+	}
+	for _, c := range f.scanCalls {
+		if c.match != wantMatch || c.count <= 0 {
+			t.Errorf("expected SCAN MATCH %q with a COUNT, got %+v", wantMatch, c)
+		}
+	}
+}
+
+// TestRedisLiveStore_DeleteUserAfterChannelSetRecreated: an evicted channel
+// set is recreated by the next Add and then holds only new IDs. DeleteUser must
+// still delete the user's older messages.
+func TestRedisLiveStore_DeleteUserAfterChannelSetRecreated(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("a1", "alice", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	f.evict(channelSetKey("soypetetech"))
+	if err := store.Add(ctx, testMsg("a2", "alice", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := store.DeleteUser(ctx, "soypetetech", "alice")
+	if err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	if removed != 2 {
+		t.Errorf("expected 2 messages removed, got %d", removed)
+	}
+	if got, _ := store.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
+		t.Errorf("expected no live messages left, got %+v", got)
+	}
+	if f.vecHas(vecKey("soypetetech"), "a1") || f.vecHas(vecKey("soypetetech"), "a2") {
+		t.Error("alice's vectors must be removed")
+	}
+}
+
+// TestRedisLiveStore_DeleteUserScanError ensures a failed SCAN is returned,
+// not reported as zero messages removed.
+func TestRedisLiveStore_DeleteUserScanError(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("a1", "alice", "s1", nil, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	f.scanErr = errors.New("connection reset")
+	if _, err := store.DeleteUser(ctx, "soypetetech", "alice"); err == nil {
+		t.Fatal("expected the SCAN error to be returned")
+	}
+	if !f.hashExists(msgKey("soypetetech", "a1")) {
+		t.Error("nothing should be deleted when the scan fails")
+	}
+}
+
+func TestEscapeGlob(t *testing.T) {
+	if got, want := escapeGlob(`a*b?c[d]e\f`), `a\*b\?c\[d\]e\\f`; got != want {
+		t.Errorf("escapeGlob = %q, want %q", got, want)
+	}
+	if got := escapeGlob("soypetetech"); got != "soypetetech" {
+		t.Errorf("escapeGlob changed a plain name: %q", got)
+	}
+}
+
 func TestRedisLiveStore_Search(t *testing.T) {
 	f := newFakeRedis()
 	store := newRedisLiveStoreForTest(f, time.Hour)
@@ -893,8 +1085,17 @@ func TestRedisLiveStore_RealRedis(t *testing.T) {
 		t.Errorf("expected top result r1, got %+v", got)
 	}
 
-	if _, err := store.DeleteUser(ctx, channel, "alice"); err != nil {
+	// Drop the channel ID set, as allkeys-lru eviction would: DeleteUser must
+	// still find alice's message through SCAN.
+	if err := store.client.Del(ctx, channelSetKey(channel)).Err(); err != nil {
+		t.Fatalf("drop channel set: %v", err)
+	}
+	removed, err := store.DeleteUser(ctx, channel, "alice")
+	if err != nil {
 		t.Fatalf("delete user: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("expected 1 message removed, got %d", removed)
 	}
 	remaining, err := store.StreamMessages(ctx, channel, streamID)
 	if err != nil {
