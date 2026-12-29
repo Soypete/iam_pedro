@@ -15,12 +15,33 @@ import (
 	"github.com/haikeilabs/agentware/go/executor"
 	"github.com/haikeilabs/agentware/go/kei/evaluator"
 	"github.com/haikeilabs/agentware/go/kei/runtimesocket"
+	"github.com/haikeilabs/agentware/go/kei/toolsync"
 	"github.com/haikeilabs/agentware/go/llm"
 	"github.com/haikeilabs/agentware/go/middleware"
 	"github.com/haikeilabs/agentware/go/reasoning"
 	"github.com/haikeilabs/agentware/go/toolformat"
 	"github.com/haikeilabs/agentware/go/tools"
+	"github.com/haikeilabs/agentware/go/toolspec"
 )
+
+// ChannelMetadataKey is the caller-metadata key that carries the Twitch
+// channel the agent serves. Channel-scoped tools (history search) read the
+// channel from the caller context under this key, never from model
+// arguments, so a viewer cannot point a tool at another channel.
+const ChannelMetadataKey = "channel"
+
+// DefaultToolRegisterTimeout bounds the one-shot tool manifest
+// registration New sends to kei-proxy.
+const DefaultToolRegisterTimeout = 10 * time.Second
+
+// SpecTool is a tool that carries its own Kei tool spec, for example one
+// built from a JSON call template. The agent registers it in the trusted
+// registry with the spec's metadata and includes the spec in the tool
+// manifest it registers with kei-proxy.
+type SpecTool interface {
+	tools.Tool
+	ToolSpec() toolspec.ToolSpec
+}
 
 // Chat's error set. Callers should send a short apology for the failures
 // IsTurnFailure reports (the viewer caused them or the turn was merely
@@ -108,8 +129,17 @@ type Config struct {
 	// opening one, and that output must be stripped, not fail closed. A
 	// non-nil value is used exactly as given.
 	Reasoning *reasoning.Options
-	// Tools are registered with the agent and offered to the model.
+	// Tools are registered with the agent and offered to the model. A
+	// SpecTool is registered with its own spec and its spec is sent to
+	// kei-proxy in the tool manifest; a GovernedTool is registered with its
+	// KeiScope.
 	Tools []tools.Tool
+	// Channel is the Twitch channel this agent serves. Chat puts it in the
+	// caller metadata under ChannelMetadataKey for channel-scoped tools.
+	Channel string
+	// ToolRegisterTimeout bounds the tool manifest registration in New.
+	// Zero means DefaultToolRegisterTimeout.
+	ToolRegisterTimeout time.Duration
 	// Logger is used by the Kei evaluator. Defaults to slog.Default().
 	Logger *slog.Logger
 	// Auditor receives tool-call audit records. Zero means a slog-backed
@@ -124,6 +154,9 @@ type Config struct {
 	// Intended for tests: the real registry and Kei proxy evaluator are
 	// still built, so the trusted-registry check still applies.
 	KeiClient evaluator.Client
+	// ToolRegistrar, when set, receives the SpecTool manifest instead of
+	// the kei-proxy runtime socket. Intended for tests.
+	ToolRegistrar toolsync.Registrar
 }
 
 // Agent is Pedro's agent stack: a backend, an inference executor, and an
@@ -133,12 +166,15 @@ type Agent struct {
 	reasoning   *reasoning.Adapter
 	subject     string
 	source      string
+	channel     string
 	turnTimeout time.Duration
 	logger      *slog.Logger
 }
 
 // New builds an Agent from cfg. When Kei (kei-proxy) is unreachable, every
-// tool call is denied but Chat still works without tools.
+// tool call is denied but Chat still works without tools. New registers the
+// SpecTool manifest with kei-proxy once; a failed registration is logged and
+// is not fatal (Kei then denies those tools as unregistered).
 func New(cfg Config) (*Agent, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -204,7 +240,17 @@ func New(cfg Config) (*Agent, error) {
 	backend = backendTagger{inner: backend}
 
 	registry := tools.NewToolRegistry()
+	var specs []toolspec.ToolSpec
 	for _, t := range cfg.Tools {
+		if st, ok := t.(SpecTool); ok {
+			spec := st.ToolSpec()
+			if spec.Name != t.Name() {
+				return nil, fmt.Errorf("pedro: tool %q carries a spec named %q", t.Name(), spec.Name)
+			}
+			registry.Register(t, registrationFromSpec(spec))
+			specs = append(specs, spec)
+			continue
+		}
 		if gt, ok := t.(tools.GovernedTool); ok {
 			scope := gt.KeiScope()
 			registry.Register(t, tools.KeiToolRegistration{
@@ -219,6 +265,7 @@ func New(cfg Config) (*Agent, error) {
 		registry.Register(t)
 	}
 
+	registrar := cfg.ToolRegistrar
 	var client evaluator.Client
 	if cfg.KeiClient != nil {
 		client = cfg.KeiClient
@@ -235,8 +282,11 @@ func New(cfg Config) (*Agent, error) {
 		if err != nil {
 			return nil, fmt.Errorf("pedro: select kei authorization client: %w", err)
 		}
-		switch authClient.(type) {
+		switch ac := authClient.(type) {
 		case *runtimesocket.AuthorizationClient:
+			if registrar == nil && ac.Socket != nil {
+				registrar = toolsync.SocketRegistrar{Client: ac.Socket}
+			}
 			socketPath := cfg.SocketPath
 			if socketPath == "" {
 				socketPath = os.Getenv(runtimesocket.SocketPathEnv)
@@ -273,11 +323,18 @@ func New(cfg Config) (*Agent, error) {
 		MaxIterations: maxIterations,
 	})
 
+	registerTimeout := cfg.ToolRegisterTimeout
+	if registerTimeout <= 0 {
+		registerTimeout = DefaultToolRegisterTimeout
+	}
+	registerTools(registrar, specs, registerTimeout, cfg.Logger)
+
 	return &Agent{
 		exec:        exec,
 		reasoning:   reasoning.New(reasoningOpts),
 		subject:     subject,
 		source:      source,
+		channel:     strings.TrimSpace(cfg.Channel),
 		turnTimeout: turnTimeout,
 		logger:      cfg.Logger,
 	}, nil
@@ -309,9 +366,15 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 
 	// Pedro's Kei identity is the subject from Config; the viewer is
 	// metadata only, so a chat viewer can never become the caller.
-	var metadata map[string]string
+	metadata := map[string]string{}
 	if req.Viewer != "" {
-		metadata = map[string]string{"viewer": req.Viewer}
+		metadata["viewer"] = req.Viewer
+	}
+	if a.channel != "" {
+		metadata[ChannelMetadataKey] = a.channel
+	}
+	if len(metadata) == 0 {
+		metadata = nil
 	}
 	caller := middleware.CallerContext{
 		UserID:    a.subject,
@@ -360,4 +423,49 @@ func turnError(ctx context.Context) error {
 		return fmt.Errorf("%w: %w", ErrTurnTimeout, context.DeadlineExceeded)
 	}
 	return ctx.Err()
+}
+
+// registrationFromSpec builds the trusted registry entry for a SpecTool from
+// its spec, so the registry and the manifest sent to kei-proxy agree.
+func registrationFromSpec(spec toolspec.ToolSpec) tools.KeiToolRegistration {
+	reg := tools.KeiToolRegistration{
+		Service:              spec.Service,
+		Source:               spec.Source,
+		OperationClass:       spec.OperationClass,
+		RequiredCapabilities: spec.RequiredCapabilities,
+		Plan:                 spec.Plan,
+	}
+	for _, rt := range spec.ResourceTypes {
+		reg.ResourceTypes = append(reg.ResourceTypes, tools.KeiResourceType{Type: rt.Type, ParentType: rt.ParentType})
+	}
+	if spec.Route != nil {
+		if h := spec.Route.HarnessExecutor; h != nil {
+			reg.Route.HarnessExecutor = &tools.HarnessExecutorRoute{Executor: h.Executor, Registration: h.Registration}
+		}
+		if c := spec.Route.ConnectorBinding; c != nil {
+			reg.Route.ConnectorBinding = &tools.ConnectorBindingRoute{AgentID: c.AgentID, ConnectorID: c.ConnectorID}
+		}
+	}
+	return reg
+}
+
+// registerTools sends the SpecTool manifest to kei-proxy once. It never
+// sends an empty manifest (a replace-mode sync would unregister every
+// tool), and a failure is logged, not returned: Pedro still chats and Kei
+// denies the unregistered tools.
+func registerTools(registrar toolsync.Registrar, specs []toolspec.ToolSpec, timeout time.Duration, logger *slog.Logger) {
+	if len(specs) == 0 {
+		return
+	}
+	if registrar == nil {
+		logger.Warn("pedro: tool manifest not registered: no kei-proxy runtime socket; Kei will deny these tools", "tools", len(specs))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := registrar.Send(ctx, specs); err != nil {
+		logger.Warn("pedro: tool manifest registration failed; Kei will deny these tools until it is registered", "tools", len(specs), "error", err.Error())
+		return
+	}
+	logger.Info("pedro: tool manifest registered with kei-proxy", "tools", len(specs))
 }
