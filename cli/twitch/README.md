@@ -39,7 +39,7 @@ tools are read-only.
 |---|---|---|
 | `web_search` | DuckDuckGo | always on |
 | `info_lookup` | `configs/info/*.yaml` | `-infoDir` |
-| `github_read` | public repos on the allowlist (unauthenticated API) | `-githubAllowlist`; ships empty, which denies every repo |
+| `github_read` | public repos on the allowlist (unauthenticated API) | `-githubAllowlistFile`; ships empty, which denies every repo and leaves `github_read` out |
 | `history_search` | this channel's live chat (Redis), then archived summaries (Postgres) | set `HISTORY_EMBEDDINGS_URL` (OpenAI-compatible base, e.g. pedro-embeddings `http://host:8081/v1`) to enable; `REDIS_URL` adds the live store; `EMBEDDINGS_MODEL` picks the model |
 
 `-toolsDir` points at the templates (default `configs/tools`). The image

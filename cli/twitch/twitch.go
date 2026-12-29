@@ -33,7 +33,7 @@ func main() {
 	var faqConfig string
 	var toolsDir string
 	var infoDir string
-	var githubAllowlist string
+	var githubAllowlistFile string
 
 	flag.StringVar(&model, "model", os.Getenv("MODEL"), "The model to use for the LLM")
 	flag.StringVar(&logLevel, "errorLevel", "info", "Log level (debug, info, warn, error)")
@@ -44,7 +44,7 @@ func main() {
 	flag.StringVar(&faqConfig, "faqConfig", "", "Path to FAQ config file for semantic FAQ responses (e.g., 'configs/faq/entries.yaml')")
 	flag.StringVar(&toolsDir, "toolsDir", "configs/tools", "Directory of Pedro's tool call templates (*.json)")
 	flag.StringVar(&infoDir, "infoDir", "configs/info", "Directory of info_lookup facts (*.yaml)")
-	flag.StringVar(&githubAllowlist, "githubAllowlist", "configs/tools/github-allowlist.yaml", "Public GitHub repos github_read may read; empty denies all")
+	flag.StringVar(&githubAllowlistFile, "githubAllowlistFile", "configs/tools/github-allowlist.yaml", "File listing the public GitHub repos github_read may read. An empty path, or a file with no repos, denies every repo and github_read is not offered")
 	flag.Parse()
 
 	// Initialize logger
@@ -78,7 +78,7 @@ func main() {
 	if embeddingsModel == "" {
 		embeddingsModel = "nomic-embed-text"
 	}
-	chatTools, closeTools, err := setupChatTools(ctx, db, toolsDir, infoDir, githubAllowlist, embeddingsModel, logger)
+	chatTools, closeTools, err := setupChatTools(ctx, db, toolsDir, infoDir, githubAllowlistFile, embeddingsModel, logger)
 	if err != nil {
 		logger.Error("failed to set up pedro's chat tools", "error", err.Error())
 		os.Exit(1)
@@ -204,13 +204,13 @@ func main() {
 // pedro-embeddings' http://host:8081/v1) is set; it reads the archive in
 // POSTGRES_URL and, when REDIS_URL is set and reachable, the live store.
 // The returned func closes the Redis connection.
-func setupChatTools(ctx context.Context, db *database.Postgres, toolsDir, infoDir, githubAllowlist, embeddingsModel string, logger *logging.Logger) ([]agenttools.Tool, func(), error) {
+func setupChatTools(ctx context.Context, db *database.Postgres, toolsDir, infoDir, githubAllowlistFile, embeddingsModel string, logger *logging.Logger) ([]agenttools.Tool, func(), error) {
 	closeFn := func() {}
 	cfg := pedrotools.ChatConfig{
-		TemplatesDir:    toolsDir,
-		InfoDir:         infoDir,
-		GitHubAllowlist: githubAllowlist,
-		Searcher:        pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()),
+		TemplatesDir:        toolsDir,
+		InfoDir:             infoDir,
+		GitHubAllowlistFile: githubAllowlistFile,
+		Searcher:            pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()),
 	}
 	if embeddingsURL := os.Getenv("HISTORY_EMBEDDINGS_URL"); embeddingsURL == "" {
 		logger.Info("history_search disabled: HISTORY_EMBEDDINGS_URL is not set")
@@ -238,6 +238,11 @@ func setupChatTools(ctx context.Context, db *database.Postgres, toolsDir, infoDi
 		closeFn()
 		return nil, func() {}, err
 	}
+	names := make([]string, 0, len(chatTools))
+	for _, t := range chatTools {
+		names = append(names, t.Name())
+	}
+	logger.Info("pedro chat tools offered to the model", "tools", strings.Join(names, ","))
 	return chatTools, closeFn, nil
 }
 

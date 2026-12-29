@@ -13,9 +13,11 @@ type ChatConfig struct {
 	TemplatesDir string
 	// InfoDir holds the info_lookup facts (configs/info).
 	InfoDir string
-	// GitHubAllowlist is the allowlist file
-	// (configs/tools/github-allowlist.yaml).
-	GitHubAllowlist string
+	// GitHubAllowlistFile is the path of the github_read allowlist
+	// (configs/tools/github-allowlist.yaml). An empty path, like a file
+	// with no repos, denies every repository, and then github_read is not
+	// offered to the model at all.
+	GitHubAllowlistFile string
 	// GitHubBaseURL overrides the GitHub API root. Empty means
 	// DefaultGitHubAPI.
 	GitHubBaseURL string
@@ -26,9 +28,10 @@ type ChatConfig struct {
 	History *HistorySearchConfig
 }
 
-// BuildChatTools loads the templates and binds every chat tool: web_search,
-// info_lookup, github_read, and history_search when History is set. A bad
-// template, info file or allowlist is a startup error.
+// BuildChatTools loads the templates and binds the chat tools: web_search
+// and info_lookup always, github_read when the allowlist names at least
+// one repository, and history_search when History is set. A bad template,
+// info file or allowlist is a startup error.
 func BuildChatTools(cfg ChatConfig) ([]aw.Tool, error) {
 	catalog, err := LoadCatalog(cfg.TemplatesDir)
 	if err != nil {
@@ -38,7 +41,7 @@ func BuildChatTools(cfg ChatConfig) ([]aw.Tool, error) {
 	if err != nil {
 		return nil, err
 	}
-	allow, err := LoadGitHubAllowlist(cfg.GitHubAllowlist)
+	allow, err := LoadGitHubAllowlist(cfg.GitHubAllowlistFile)
 	if err != nil {
 		return nil, err
 	}
@@ -60,8 +63,10 @@ func BuildChatTools(cfg ChatConfig) ([]aw.Tool, error) {
 	if err := add(NewInfoLookup(catalog, topics)); err != nil {
 		return nil, err
 	}
-	if err := add(NewGitHubRead(catalog, GitHubReadConfig{Allowlist: allow, BaseURL: cfg.GitHubBaseURL})); err != nil {
-		return nil, err
+	if allow.Len() > 0 {
+		if err := add(NewGitHubRead(catalog, GitHubReadConfig{Allowlist: allow, BaseURL: cfg.GitHubBaseURL})); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.History != nil {
 		if err := add(NewHistorySearch(catalog, *cfg.History)); err != nil {

@@ -50,6 +50,9 @@ func TestLoadGitHubAllowlist(t *testing.T) {
 			}
 		})
 	}
+	if a, err := LoadGitHubAllowlist(""); err != nil || a.Len() != 0 {
+		t.Errorf("empty path: allowlist len %d, error %v; want an empty allowlist", a.Len(), err)
+	}
 	if _, err := LoadGitHubAllowlist(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
 		t.Error("missing file: error = nil")
 	}

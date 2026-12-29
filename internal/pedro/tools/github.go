@@ -47,8 +47,12 @@ type GitHubAllowlist struct {
 }
 
 // LoadGitHubAllowlist reads the allowlist file. Each entry must be
-// "owner/name"; matching is case-insensitive.
+// "owner/name"; matching is case-insensitive. An empty path is an empty
+// allowlist (deny every repository), not an error.
 func LoadGitHubAllowlist(path string) (*GitHubAllowlist, error) {
+	if strings.TrimSpace(path) == "" {
+		return NewGitHubAllowlist()
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("github allowlist: %w", err)

@@ -20,7 +20,7 @@ EXPOSE 6060
 COPY --from=builder /build/twitch /app/twitch
 
 # Pedro's tool templates, GitHub allowlist and info_lookup facts; the
-# -toolsDir, -infoDir and -githubAllowlist defaults resolve under /app.
+# -toolsDir, -infoDir and -githubAllowlistFile defaults resolve under /app.
 COPY --from=builder /build/configs/tools /app/configs/tools
 COPY --from=builder /build/configs/info /app/configs/info
 
