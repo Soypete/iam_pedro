@@ -57,6 +57,22 @@ func (f *fakeRedis) dropHash(key string) {
 	delete(f.hashes, key)
 }
 
+// setHas reports whether member is in the set at key.
+func (f *fakeRedis) setHas(key, member string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.sets[key][member]
+	return ok
+}
+
+// vecHas reports whether element is in the vector set at key.
+func (f *fakeRedis) vecHas(key, element string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.vectors[key][element]
+	return ok
+}
+
 func (f *fakeRedis) HSet(ctx context.Context, key string, values ...interface{}) *redis.IntCmd {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -724,6 +740,102 @@ func TestRedisLiveStore_SkipsMissingMessage(t *testing.T) {
 	if len(got) != 0 {
 		t.Errorf("expected no messages, got %d", len(got))
 	}
+}
+
+// assertPruned fails the test if id is still indexed in the channel ID set or
+// the vector set (and, when streamID is set, the stream ID set).
+func assertPruned(t *testing.T, f *fakeRedis, channel, streamID, id string) {
+	t.Helper()
+	if f.setHas(channelSetKey(channel), id) {
+		t.Errorf("stale ID %q still in the channel ID set", id)
+	}
+	if f.vecHas(vecKey(channel), id) {
+		t.Errorf("stale ID %q still in the vector set", id)
+	}
+	if streamID != "" && f.setHas(streamSetKey(channel, streamID), id) {
+		t.Errorf("stale ID %q still in the stream ID set", id)
+	}
+}
+
+// TestRedisLiveStore_SearchPrunesStaleID: the channel and vector sets get their
+// TTL refreshed on every Add, so an ID whose hash expired stays in them while
+// the channel is active. Search must skip it and remove it from both sets.
+func TestRedisLiveStore_SearchPrunesStaleID(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("old", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("new", "u", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	f.dropHash(msgKey("soypetetech", "old"))
+
+	got, err := store.Search(ctx, "soypetetech", []float32{1, 0}, 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "new" {
+		t.Errorf("expected only the live message, got %+v", got)
+	}
+	assertPruned(t, f, "soypetetech", "", "old")
+	if !f.setHas(channelSetKey("soypetetech"), "new") || !f.vecHas(vecKey("soypetetech"), "new") {
+		t.Error("the live message must stay indexed")
+	}
+}
+
+// TestRedisLiveStore_StreamMessagesPrunesStaleID: reading a stream skips a
+// missing hash and removes its ID from the channel, vector and stream sets.
+func TestRedisLiveStore_StreamMessagesPrunesStaleID(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("old", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("new", "u", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	f.dropHash(msgKey("soypetetech", "old"))
+
+	got, err := store.StreamMessages(ctx, "soypetetech", "s1")
+	if err != nil {
+		t.Fatalf("StreamMessages: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "new" {
+		t.Errorf("expected only the live message, got %+v", got)
+	}
+	assertPruned(t, f, "soypetetech", "s1", "old")
+}
+
+// TestRedisLiveStore_CompactPrunesStaleID: compaction reads the stream through
+// StreamMessages, so a stale ID is pruned and only live messages are archived.
+func TestRedisLiveStore_CompactPrunesStaleID(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("old", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("new", "u", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	f.dropHash(msgKey("soypetetech", "old"))
+
+	archive := &fakeArchive{}
+	c := NewCompactor(store, archive, &fakeSummarizer{text: "s"}, &fakeEmbedder{vec: []float32{1, 0}})
+	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if len(archive.sessions) != 1 || archive.sessions[0].MessageCount != 1 {
+		t.Fatalf("expected one session with 1 message, got %+v", archive.sessions)
+	}
+	assertPruned(t, f, "soypetetech", "s1", "old")
+	assertPruned(t, f, "soypetetech", "s1", "new") // cleared after commit
 }
 
 func TestRedisLiveStore_DefaultTTL(t *testing.T) {
