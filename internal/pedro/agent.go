@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Soypete/twitch-llm-bot/metrics"
 	"github.com/haikeilabs/agentware/go/executor"
 	"github.com/haikeilabs/agentware/go/kei/evaluator"
 	"github.com/haikeilabs/agentware/go/kei/runtimesocket"
@@ -30,9 +31,20 @@ import (
 // arguments, so a viewer cannot point a tool at another channel.
 const ChannelMetadataKey = "channel"
 
-// DefaultToolRegisterTimeout bounds the one-shot tool manifest
-// registration New sends to kei-proxy.
-const DefaultToolRegisterTimeout = 10 * time.Second
+// Tool manifest registration defaults (see Agent.RegisterTools).
+const (
+	// DefaultToolRegisterTimeout bounds one registration attempt.
+	DefaultToolRegisterTimeout = 10 * time.Second
+	// DefaultToolRegisterMinBackoff is the wait after the first failed
+	// attempt; it doubles after each failure.
+	DefaultToolRegisterMinBackoff = time.Second
+	// DefaultToolRegisterMaxBackoff caps the wait between attempts.
+	DefaultToolRegisterMaxBackoff = time.Minute
+)
+
+// ErrNoToolRegistrar means the agent has SpecTools but no kei-proxy runtime
+// socket to register their manifest with, so Kei denies them.
+var ErrNoToolRegistrar = errors.New("pedro: spec tools exist but there is no kei-proxy runtime socket to register them with")
 
 // SpecTool is a tool that carries its own Kei tool spec, for example one
 // built from a JSON call template. The agent registers it in the trusted
@@ -137,9 +149,13 @@ type Config struct {
 	// Channel is the Twitch channel this agent serves. Chat puts it in the
 	// caller metadata under ChannelMetadataKey for channel-scoped tools.
 	Channel string
-	// ToolRegisterTimeout bounds the tool manifest registration in New.
-	// Zero means DefaultToolRegisterTimeout.
+	// ToolRegisterTimeout bounds one RegisterTools attempt. Zero means
+	// DefaultToolRegisterTimeout.
 	ToolRegisterTimeout time.Duration
+	// ToolRegisterMinBackoff and ToolRegisterMaxBackoff bound the wait
+	// between RegisterTools attempts. Zero means the defaults.
+	ToolRegisterMinBackoff time.Duration
+	ToolRegisterMaxBackoff time.Duration
 	// Logger is used by the Kei evaluator. Defaults to slog.Default().
 	Logger *slog.Logger
 	// Auditor receives tool-call audit records. Zero means a slog-backed
@@ -169,12 +185,20 @@ type Agent struct {
 	channel     string
 	turnTimeout time.Duration
 	logger      *slog.Logger
+
+	// Tool manifest registration (RegisterTools).
+	registrar       toolsync.Registrar
+	specs           []toolspec.ToolSpec
+	registerTimeout time.Duration
+	minBackoff      time.Duration
+	maxBackoff      time.Duration
 }
 
 // New builds an Agent from cfg. When Kei (kei-proxy) is unreachable, every
-// tool call is denied but Chat still works without tools. New registers the
-// SpecTool manifest with kei-proxy once; a failed registration is logged and
-// is not fatal (Kei then denies those tools as unregistered).
+// tool call is denied but Chat still works without tools. New does not
+// register the SpecTool manifest with kei-proxy: the caller does that with
+// RegisterTools, and until it succeeds Kei denies those tools as
+// unregistered.
 func New(cfg Config, opts ...Option) (*Agent, error) {
 	for _, opt := range opts {
 		if opt.apply != nil {
@@ -328,20 +352,23 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 		MaxIterations: maxIterations,
 	})
 
-	registerTimeout := cfg.ToolRegisterTimeout
-	if registerTimeout <= 0 {
-		registerTimeout = DefaultToolRegisterTimeout
+	if len(specs) > 0 && registrar == nil {
+		cfg.Logger.Error("pedro: spec tools exist but there is no kei-proxy runtime socket to register them with; Kei will deny them", "tools", len(specs))
 	}
-	registerTools(registrar, specs, registerTimeout, cfg.Logger)
 
 	return &Agent{
-		exec:        exec,
-		reasoning:   reasoning.New(reasoningOpts),
-		subject:     subject,
-		source:      source,
-		channel:     strings.TrimSpace(cfg.Channel),
-		turnTimeout: turnTimeout,
-		logger:      cfg.Logger,
+		exec:            exec,
+		reasoning:       reasoning.New(reasoningOpts),
+		subject:         subject,
+		source:          source,
+		channel:         strings.TrimSpace(cfg.Channel),
+		turnTimeout:     turnTimeout,
+		logger:          cfg.Logger,
+		registrar:       registrar,
+		specs:           specs,
+		registerTimeout: positiveOr(cfg.ToolRegisterTimeout, DefaultToolRegisterTimeout),
+		minBackoff:      positiveOr(cfg.ToolRegisterMinBackoff, DefaultToolRegisterMinBackoff),
+		maxBackoff:      positiveOr(cfg.ToolRegisterMaxBackoff, DefaultToolRegisterMaxBackoff),
 	}, nil
 }
 
@@ -474,23 +501,55 @@ func registrationFromSpec(spec toolspec.ToolSpec) tools.KeiToolRegistration {
 	return reg
 }
 
-// registerTools sends the SpecTool manifest to kei-proxy once. It never
-// sends an empty manifest (a replace-mode sync would unregister every
-// tool), and a failure is logged, not returned: Pedro still chats and Kei
-// denies the unregistered tools.
-func registerTools(registrar toolsync.Registrar, specs []toolspec.ToolSpec, timeout time.Duration, logger *slog.Logger) {
-	if len(specs) == 0 {
-		return
+// RegisterTools sends the SpecTool manifest to kei-proxy, retrying with
+// exponential backoff until kei-proxy accepts it or ctx is done. Call it
+// once after New with the process context; Chat works while it retries,
+// and Kei denies the spec tools until it succeeds. It never sends an empty
+// manifest (a replace-mode sync would unregister every tool): with no
+// spec tools it returns nil at once. With spec tools but no kei-proxy
+// runtime socket it returns ErrNoToolRegistrar. Every attempt is counted
+// in metrics.ToolRegistrationSuccessCount or ToolRegistrationFailCount.
+func (a *Agent) RegisterTools(ctx context.Context) error {
+	if len(a.specs) == 0 {
+		return nil
 	}
-	if registrar == nil {
-		logger.Warn("pedro: tool manifest not registered: no kei-proxy runtime socket; Kei will deny these tools", "tools", len(specs))
-		return
+	if a.registrar == nil {
+		metrics.ToolRegistrationFailCount.Add(1)
+		a.logger.Error("pedro: tool manifest not registered; Kei will deny these tools", "tools", len(a.specs), "error", ErrNoToolRegistrar.Error())
+		return ErrNoToolRegistrar
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	delay := a.minBackoff
+	for attempt := 1; ; attempt++ {
+		err := a.sendManifest(ctx)
+		if err == nil {
+			metrics.ToolRegistrationSuccessCount.Add(1)
+			a.logger.Info("pedro: tool manifest registered with kei-proxy", "tools", len(a.specs), "attempt", attempt)
+			return nil
+		}
+		metrics.ToolRegistrationFailCount.Add(1)
+		a.logger.Warn("pedro: tool manifest registration failed; Kei denies these tools until it succeeds",
+			"tools", len(a.specs), "attempt", attempt, "retry_in", delay.String(), "error", err.Error())
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("pedro: tool manifest not registered after %d attempts: %w (last error: %w)", attempt, ctx.Err(), err)
+		case <-timer.C:
+		}
+		delay = min(delay*2, a.maxBackoff)
+	}
+}
+
+// sendManifest makes one registration attempt, bounded by registerTimeout.
+func (a *Agent) sendManifest(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, a.registerTimeout)
 	defer cancel()
-	if err := registrar.Send(ctx, specs); err != nil {
-		logger.Warn("pedro: tool manifest registration failed; Kei will deny these tools until it is registered", "tools", len(specs), "error", err.Error())
-		return
+	return a.registrar.Send(ctx, a.specs)
+}
+
+func positiveOr(d, fallback time.Duration) time.Duration {
+	if d > 0 {
+		return d
 	}
-	logger.Info("pedro: tool manifest registered with kei-proxy", "tools", len(specs))
+	return fallback
 }

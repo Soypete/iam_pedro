@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/Soypete/twitch-llm-bot/metrics"
 
 	"github.com/haikeilabs/agentware/go/llm"
 	"github.com/haikeilabs/agentware/go/middleware"
@@ -40,54 +43,114 @@ func newSpecTool(name string) *specTool {
 	}}
 }
 
+// fakeRegistrar fails its first len(errs) sends with those errors, then
+// succeeds.
 type fakeRegistrar struct {
 	sent [][]toolspec.ToolSpec
-	err  error
+	errs []error
 }
 
 func (f *fakeRegistrar) Send(_ context.Context, specs []toolspec.ToolSpec) error {
 	f.sent = append(f.sent, specs)
-	return f.err
+	if n := len(f.sent); n <= len(f.errs) {
+		return f.errs[n-1]
+	}
+	return nil
 }
 
-func TestNew_registersSpecToolManifest(t *testing.T) {
+func TestNew_doesNotRegister(t *testing.T) {
+	reg := &fakeRegistrar{}
+	if _, err := New(Config{Backend: &scriptedBackend{}, KeiClient: allowClient(), Tools: []tools.Tool{newSpecTool("info_lookup")}, ToolRegistrar: reg}); err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if len(reg.sent) != 0 {
+		t.Fatalf("New sent %d manifests, want 0 (RegisterTools registers)", len(reg.sent))
+	}
+}
+
+func TestAgent_RegisterTools(t *testing.T) {
+	down := errors.New("kei-proxy down")
 	tests := []struct {
-		name      string
-		tools     []tools.Tool
-		regErr    error
-		wantSends int
+		name        string
+		tools       []tools.Tool
+		noRegistrar bool
+		errs        []error
+		wantErr     error
+		wantSends   int
+		wantOK      int
+		wantFail    int
 	}{
-		{name: "spec tools are sent once", tools: []tools.Tool{newSpecTool("info_lookup"), newSpecTool("github_read")}, wantSends: 1},
-		{name: "a failed registration is not fatal", tools: []tools.Tool{newSpecTool("info_lookup")}, regErr: errors.New("kei-proxy down"), wantSends: 1},
-		{name: "no spec tools sends nothing", tools: []tools.Tool{&fakeTool{name: "web_search"}}, wantSends: 0},
+		{name: "spec tools are sent once", tools: []tools.Tool{newSpecTool("info_lookup"), newSpecTool("github_read")}, wantSends: 1, wantOK: 1},
+		{name: "retries until kei-proxy accepts", tools: []tools.Tool{newSpecTool("info_lookup")}, errs: []error{down, down}, wantSends: 3, wantOK: 1, wantFail: 2},
+		{name: "no spec tools sends nothing", tools: []tools.Tool{&fakeTool{name: "web_search"}}},
+		{name: "spec tools without a registrar", tools: []tools.Tool{newSpecTool("info_lookup")}, noRegistrar: true, wantErr: ErrNoToolRegistrar, wantFail: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reg := &fakeRegistrar{err: tt.regErr}
-			_, err := New(Config{
-				Backend:       &scriptedBackend{},
-				KeiClient:     allowClient(),
-				Tools:         tt.tools,
-				ToolRegistrar: reg,
-			})
+			reg := &fakeRegistrar{errs: tt.errs}
+			cfg := Config{
+				Backend:                &scriptedBackend{},
+				KeiClient:              allowClient(),
+				Tools:                  tt.tools,
+				ToolRegistrar:          reg,
+				ToolRegisterMinBackoff: time.Millisecond,
+				ToolRegisterMaxBackoff: 2 * time.Millisecond,
+			}
+			if tt.noRegistrar {
+				cfg.ToolRegistrar = nil
+			}
+			agent, err := New(cfg)
 			if err != nil {
 				t.Fatalf("New() error = %v", err)
+			}
+			okBefore, failBefore := expvarInt(t, metrics.ToolRegistrationSuccessCount), expvarInt(t, metrics.ToolRegistrationFailCount)
+			err = agent.RegisterTools(context.Background())
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("RegisterTools() error = %v, want %v", err, tt.wantErr)
 			}
 			if len(reg.sent) != tt.wantSends {
 				t.Fatalf("registrar sends = %d, want %d", len(reg.sent), tt.wantSends)
 			}
-			if tt.wantSends == 1 {
+			if got := expvarInt(t, metrics.ToolRegistrationSuccessCount) - okBefore; got != tt.wantOK {
+				t.Errorf("success metric += %d, want %d", got, tt.wantOK)
+			}
+			if got := expvarInt(t, metrics.ToolRegistrationFailCount) - failBefore; got != tt.wantFail {
+				t.Errorf("fail metric += %d, want %d", got, tt.wantFail)
+			}
+			for _, sent := range reg.sent {
 				var specTools int
 				for _, tl := range tt.tools {
 					if _, ok := tl.(SpecTool); ok {
 						specTools++
 					}
 				}
-				if len(reg.sent[0]) != specTools {
-					t.Fatalf("manifest has %d tools, want %d", len(reg.sent[0]), specTools)
+				if len(sent) != specTools {
+					t.Fatalf("manifest has %d tools, want %d", len(sent), specTools)
 				}
 			}
 		})
+	}
+}
+
+func TestAgent_RegisterTools_stopsWhenContextEnds(t *testing.T) {
+	reg := &fakeRegistrar{errs: []error{errors.New("down"), errors.New("down"), errors.New("down")}}
+	agent, err := New(Config{
+		Backend: &scriptedBackend{}, KeiClient: allowClient(),
+		Tools:                  []tools.Tool{newSpecTool("info_lookup")},
+		ToolRegistrar:          reg,
+		ToolRegisterMinBackoff: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err = agent.RegisterTools(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RegisterTools() error = %v, want context.DeadlineExceeded", err)
+	}
+	if len(reg.sent) != 1 {
+		t.Fatalf("registrar sends = %d, want 1", len(reg.sent))
 	}
 }
 
@@ -145,6 +208,9 @@ func TestNew_optionsOverrideConfig(t *testing.T) {
 	}
 	if agent.channel != "soypetetech" {
 		t.Errorf("channel = %q, want soypetetech", agent.channel)
+	}
+	if err := agent.RegisterTools(context.Background()); err != nil {
+		t.Fatalf("RegisterTools() error = %v", err)
 	}
 	if len(reg.sent) != 1 || len(reg.sent[0]) != 1 || reg.sent[0][0].Name != "info_lookup" {
 		t.Errorf("registered %v, want only info_lookup", reg.sent)

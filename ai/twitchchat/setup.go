@@ -2,6 +2,7 @@
 package twitchchat
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -87,6 +88,13 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 	}
 
 	return client, nil
+}
+
+// RegisterTools registers the agent's template tools with kei-proxy,
+// retrying with backoff until it succeeds or ctx is done (see
+// pedro.Agent.RegisterTools). Kei denies those tools until it succeeds.
+func (c *Client) RegisterTools(ctx context.Context) error {
+	return c.agent.RegisterTools(ctx)
 }
 
 // SetupWithMeetupMode is deprecated - use SetupWithStreamConfig instead

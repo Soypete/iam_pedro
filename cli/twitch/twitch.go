@@ -90,6 +90,13 @@ func main() {
 		logger.Error("failed to setup twitch LLM", "error", err.Error())
 		os.Exit(1)
 	}
+	// Register the template tools with kei-proxy in the background; Pedro
+	// chats meanwhile and Kei denies the tools until it succeeds.
+	go func() {
+		if err := twitchllm.RegisterTools(ctx); err != nil {
+			logger.Error("pedro's chat tools are not registered with kei-proxy; Kei will deny them", "error", err.Error())
+		}
+	}()
 
 	// Load moderation config if enabled
 	var modConfig *ai.ModerationConfig
