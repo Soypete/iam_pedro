@@ -78,11 +78,13 @@ func TestInfoLookup_Execute(t *testing.T) {
 		wantOK    bool
 		wantKeys  []string
 		wantNote  bool
+		wantValid []string
 		forbidden string
 	}{
 		{name: "topic", args: map[string]any{"topic": "links"}, wantOK: true, wantKeys: []string{"youtube"}, forbidden: "owner"},
 		{name: "one key", args: map[string]any{"topic": "links", "key": "youtube"}, wantOK: true, wantKeys: []string{"youtube"}},
 		{name: "todo key is a gap", args: map[string]any{"topic": "links", "key": "forge"}, wantOK: true, wantNote: true, forbidden: "owner"},
+		{name: "unknown key lists the recorded keys", args: map[string]any{"topic": "links", "key": "tiktok"}, wantOK: true, wantNote: true, wantValid: []string{"youtube"}, forbidden: "forge"},
 		{name: "all todo", args: map[string]any{"topic": "podcast"}, wantOK: true, wantNote: true, forbidden: "owner"},
 		{name: "unknown topic", args: map[string]any{"topic": "secrets"}},
 		{name: "no topic", args: map[string]any{}},
@@ -109,6 +111,9 @@ func TestInfoLookup_Execute(t *testing.T) {
 			}
 			if strings.Join(keys, ",") != strings.Join(tt.wantKeys, ",") {
 				t.Errorf("keys = %v, want %v", keys, tt.wantKeys)
+			}
+			if strings.Join(out.Keys, ",") != strings.Join(tt.wantValid, ",") {
+				t.Errorf("valid keys = %v, want %v", out.Keys, tt.wantValid)
 			}
 			if (out.Note != "") != tt.wantNote {
 				t.Errorf("note = %q, want note %v", out.Note, tt.wantNote)

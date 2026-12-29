@@ -22,6 +22,10 @@ const InfoLookupName = "info_lookup"
 // DefaultInfoOutputRunes caps the facts returned by one lookup.
 const DefaultInfoOutputRunes = 2048
 
+// unknownKey is the note for a key the topic does not have; the result
+// lists the keys it does have so the model can ask again.
+const unknownKey = "unknown key; use one of keys"
+
 // notRecorded is what the model gets when a topic or key has no recorded
 // value, so it says it does not know instead of inventing a fact.
 const notRecorded = "not recorded yet; say you do not know"
@@ -146,10 +150,14 @@ type infoOut struct {
 	Topic string        `json:"topic"`
 	Facts []infoFactOut `json:"facts,omitempty"`
 	Note  string        `json:"note,omitempty"`
+	// Keys lists the topic's recorded keys when the requested key is
+	// unknown.
+	Keys []string `json:"keys,omitempty"`
 }
 
 // Execute returns the recorded facts for args["topic"], or the single fact
-// args["key"]. Gaps (todo facts) are never returned.
+// args["key"]. Gaps (todo facts) are never returned. An unknown key gets
+// the topic's recorded keys back instead of facts.
 func (l *infoLookup) Execute(_ context.Context, args map[string]any) (*aw.Result, error) {
 	name := stringArg(args, "topic")
 	if name == "" {
@@ -161,6 +169,15 @@ func (l *infoLookup) Execute(_ context.Context, args map[string]any) (*aw.Result
 	}
 	key := stringArg(args, "key")
 	out := infoOut{Topic: name}
+	if key != "" && !slices.ContainsFunc(topic.Facts, func(f InfoFact) bool { return f.Key == key }) {
+		out.Note = unknownKey
+		for _, f := range topic.Facts {
+			if f.Value != "" {
+				out.Keys = append(out.Keys, f.Key)
+			}
+		}
+		return jsonResult(out), nil
+	}
 	budget := newRuneBudget(l.maxRunes)
 	for _, f := range topic.Facts {
 		if f.Value == "" || (key != "" && f.Key != key) {
