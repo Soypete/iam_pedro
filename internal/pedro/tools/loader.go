@@ -88,6 +88,12 @@ func LoadCatalog(dir string) (*Catalog, error) {
 // connector route is replaced by a harness_executor route, which manifest
 // v4 accepts without an execution plan; connector-only fields
 // (required_capabilities) are dropped with it.
+//
+// A template's permission (for example "github.repo.read") does not reach
+// Kei: today it only sets the spec's operation class, from its ".read"
+// suffix. Kei authorizes on service, source, operation class and route.
+// TODO(owner): confirm that is how Kei should bind in-process tools (see
+// InProcessConnectorID).
 func NewCatalog(templates []calltemplate.Template) (*Catalog, error) {
 	for _, t := range templates {
 		if t.Binding == nil || t.Binding.ConnectorID != InProcessConnectorID {

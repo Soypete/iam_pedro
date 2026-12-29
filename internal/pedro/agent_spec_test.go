@@ -3,6 +3,7 @@ package pedro
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -224,5 +225,20 @@ func TestNew_zeroOptionIsIgnored(t *testing.T) {
 	}
 	if agent.channel != "soypetetech" {
 		t.Errorf("channel = %q, want soypetetech", agent.channel)
+	}
+}
+
+func TestRegistrationFromSpec_harnessTool(t *testing.T) {
+	got := registrationFromSpec(newSpecTool("info_lookup").spec)
+	want := tools.KeiToolRegistration{
+		Service:        "info",
+		Source:         "info",
+		OperationClass: "read",
+		Route: tools.ToolRoute{HarnessExecutor: &tools.HarnessExecutorRoute{
+			Executor: "pedro", Registration: "info_lookup",
+		}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("registrationFromSpec() = %+v, want %+v", got, want)
 	}
 }
