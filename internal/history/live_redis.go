@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,7 @@ type RedisLiveStore struct {
 	client redisClient
 	ttl    time.Duration
 	dim    int
+	logger *slog.Logger // logs best-effort failures, such as a failed prune
 }
 
 // NewRedisLiveStore returns a LiveStore backed by a standalone go-redis client.
@@ -73,7 +75,7 @@ func newStore(client redisClient, ttl time.Duration, dim int) *RedisLiveStore {
 	if ttl <= 0 {
 		ttl = defaultLiveTTL
 	}
-	return &RedisLiveStore{client: client, ttl: ttl, dim: dim}
+	return &RedisLiveStore{client: client, ttl: ttl, dim: dim, logger: slog.Default()}
 }
 
 // NewRedisLiveStoreFromURL connects to Redis at url (e.g.
@@ -151,7 +153,8 @@ func (s *RedisLiveStore) Add(ctx context.Context, msg Message) error {
 
 // Search returns the most similar live messages in this channel to the query
 // embedding, up to limit. Only this channel's vector set is searched. An ID
-// whose hash is missing is skipped and pruned from the channel and vector sets.
+// whose hash is missing is skipped and pruned (best effort) from the channel and
+// vector sets.
 func (s *RedisLiveStore) Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Message, error) {
 	if err := validChannel(channel); err != nil {
 		return nil, err
@@ -174,8 +177,9 @@ func (s *RedisLiveStore) Search(ctx context.Context, channel string, embedding [
 }
 
 // StreamMessages returns all live messages for a stream, oldest first. An ID
-// whose hash is missing is skipped and pruned from the stream, channel and
-// vector sets; the Compactor reads through here, so compaction prunes too.
+// whose hash is missing is skipped and pruned (best effort) from the stream,
+// channel and vector sets; the Compactor reads through here, so compaction
+// prunes too.
 func (s *RedisLiveStore) StreamMessages(ctx context.Context, channel, streamID string) ([]Message, error) {
 	if err := validChannel(channel); err != nil {
 		return nil, err
@@ -337,27 +341,38 @@ func (s *RedisLiveStore) unindex(ctx context.Context, channel, streamID, id stri
 }
 
 // loadIndexed loads the messages for ids, which the caller read from one of
-// the channel's indexes, in order. An ID whose hash is missing is skipped and
-// its index entries are pruned: the channel ID set and the vector set have
-// their TTL refreshed on every Add, so while a channel stays active they would
-// otherwise keep the IDs of messages that expired without being compacted.
-// streamID, when set, also prunes that stream's ID set. Add writes the hash and
-// its index entries in one MULTI/EXEC, so a missing hash means the message is
-// gone, not half-written. Any other load error is returned.
+// the channel's indexes, in order. Any load error other than a missing hash is
+// returned.
+//
+// An ID whose hash is missing is skipped, and after the loop its index entries
+// are pruned: the channel ID set and the vector set have their TTL refreshed on
+// every Add, so while a channel stays active they would otherwise keep the IDs
+// of messages that expired without being compacted. streamID, when set, also
+// prunes that stream's ID set. Add writes the hash and its index entries in one
+// MULTI/EXEC, so a missing hash means the message is gone, not half-written.
+//
+// Pruning is best effort: a failed prune is logged and the read still returns
+// its results, so a Redis hiccup on cleanup never fails a search or a
+// compaction. The stale ID stays indexed and is pruned on a later read.
 func (s *RedisLiveStore) loadIndexed(ctx context.Context, channel, streamID string, ids []string) ([]Message, error) {
 	msgs := make([]Message, 0, len(ids))
+	var stale []string
 	for _, id := range ids {
 		m, err := s.loadMessage(ctx, channel, id)
 		if err != nil {
 			if errors.Is(err, errMessageNotFound) {
-				if err := s.unindex(ctx, channel, streamID, id); err != nil {
-					return nil, fmt.Errorf("prune stale id %s: %w", id, err)
-				}
+				stale = append(stale, id)
 				continue
 			}
 			return nil, err
 		}
 		msgs = append(msgs, m)
+	}
+	for _, id := range stale {
+		if err := s.unindex(ctx, channel, streamID, id); err != nil {
+			s.logger.WarnContext(ctx, "prune stale live message id",
+				"channel", channel, "stream_id", streamID, "id", id, "error", err)
+		}
 	}
 	return msgs, nil
 }

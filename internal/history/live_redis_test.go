@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"bytes"
+	"log/slog"
 	"math"
 	"os"
 	"path"
@@ -33,6 +35,7 @@ type fakeRedis struct {
 	delKeys         []string
 	scanCalls       []scanCall
 	scanErr         error
+	vremErrs        map[string]error // VRem error by element
 	closed          bool
 }
 
@@ -286,6 +289,10 @@ func (f *fakeRedis) VRem(ctx context.Context, key, element string) *redis.BoolCm
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cmd := redis.NewBoolCmd(ctx, "vrem")
+	if err, ok := f.vremErrs[element]; ok {
+		cmd.SetErr(err)
+		return cmd
+	}
 	if vs, ok := f.vectors[key]; ok {
 		if _, exists := vs[element]; exists {
 			delete(vs, element)
@@ -1092,6 +1099,57 @@ func TestRedisLiveStore_CompactPrunesStaleID(t *testing.T) {
 	}
 	assertPruned(t, f, "soypetetech", "s1", "old")
 	assertPruned(t, f, "soypetetech", "s1", "new") // cleared after commit
+}
+
+// TestRedisLiveStore_ReadsSurvivePruneFailure: pruning a stale ID is best
+// effort. If the prune write fails, Search, StreamMessages and compaction still
+// return their results, and the failure is logged.
+func TestRedisLiveStore_ReadsSurvivePruneFailure(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	var logs bytes.Buffer
+	store.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("old", "u", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("new", "u", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	f.dropHash(msgKey("soypetetech", "old"))
+	f.vremErrs = map[string]error{"old": errors.New("connection reset")}
+
+	got, err := store.Search(ctx, "soypetetech", []float32{1, 0}, 10)
+	if err != nil {
+		t.Fatalf("Search must not fail on a prune error: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "new" {
+		t.Errorf("Search: expected only the live message, got %+v", got)
+	}
+	got, err = store.StreamMessages(ctx, "soypetetech", "s1")
+	if err != nil {
+		t.Fatalf("StreamMessages must not fail on a prune error: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "new" {
+		t.Errorf("StreamMessages: expected only the live message, got %+v", got)
+	}
+
+	archive := &fakeArchive{}
+	c := NewCompactor(store, archive, &fakeSummarizer{text: "s"}, &fakeEmbedder{vec: []float32{1, 0}})
+	if err := c.Compact(ctx, "soypetetech", "s1"); err != nil {
+		t.Fatalf("Compact must not fail on a prune error: %v", err)
+	}
+	if len(archive.sessions) != 1 || archive.sessions[0].MessageCount != 1 {
+		t.Errorf("expected one session with 1 message, got %+v", archive.sessions)
+	}
+
+	if !strings.Contains(logs.String(), "prune stale") || !strings.Contains(logs.String(), "connection reset") {
+		t.Errorf("expected the prune failure to be logged, got %q", logs.String())
+	}
+	if !f.setHas(channelSetKey("soypetetech"), "old") {
+		t.Error("the failed prune leaves the stale ID for a later read")
+	}
 }
 
 func TestRedisLiveStore_DefaultTTL(t *testing.T) {

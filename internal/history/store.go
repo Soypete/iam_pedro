@@ -64,13 +64,19 @@ type LiveStore interface {
 // LiveSource is the read/clear subset of LiveStore that the Compactor uses.
 // Depending on this small interface keeps the Compactor decoupled from the
 // write-side (Add) and search-side (Search) of the live store.
+//
+// StreamMessages skips messages that have expired and prunes their stale index
+// entries as it reads. Pruning is best effort: a failed prune is logged, not
+// returned, so it never fails a read or a compaction.
 type LiveSource interface {
 	StreamMessages(ctx context.Context, channel, streamID string) ([]Message, error)
 	RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error
 }
 
-// LiveSearcher is the read-only search a history.search tool needs from the
-// live store, kept separate from the write-side interfaces.
+// LiveSearcher is the search a history.search tool needs from the live store,
+// kept separate from the write-side interfaces. Search skips messages that have
+// expired and prunes their stale index entries as it reads (best effort: a
+// failed prune is logged, not returned). It adds and changes no messages.
 type LiveSearcher interface {
 	Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Message, error)
 }
