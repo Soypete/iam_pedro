@@ -1066,18 +1066,18 @@ func TestRedisLiveStore_RealRedis(t *testing.T) {
 
 	if err := store.Add(ctx, Message{
 		ID: "r1", Channel: channel, StreamID: streamID, User: "alice",
-		Text: "golang", Concepts: []ConceptID{"sw:Go"}, Embedding: []float32{1, 0}, Time: time.Now(),
+		Text: "golang", Concepts: []ConceptID{"sw:Go"}, Embedding: unitVec(EmbeddingDim, 0), Time: time.Now(),
 	}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 	if err := store.Add(ctx, Message{
 		ID: "r2", Channel: channel, StreamID: streamID, User: "bob",
-		Text: "python", Concepts: []ConceptID{"sw:Py"}, Embedding: []float32{0, 1}, Time: time.Now(),
+		Text: "python", Concepts: []ConceptID{"sw:Py"}, Embedding: unitVec(EmbeddingDim, 1), Time: time.Now(),
 	}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 
-	got, err := store.Search(ctx, channel, []float32{1, 0}, 1)
+	got, err := store.Search(ctx, channel, unitVec(EmbeddingDim, 0), 1)
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -1108,6 +1108,14 @@ func TestRedisLiveStore_RealRedis(t *testing.T) {
 	if err := removeAllLive(t, store, ctx, channel, streamID); err != nil {
 		t.Fatalf("final clear: %v", err)
 	}
+}
+
+// unitVec returns a dim-dimensional vector with a 1 at index i. The real store
+// expects EmbeddingDim-dimensional embeddings.
+func unitVec(dim, i int) []float32 {
+	v := make([]float32, dim)
+	v[i] = 1
+	return v
 }
 
 // removeAllLive removes every live message currently in the stream, using the
