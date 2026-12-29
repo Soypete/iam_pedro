@@ -1,0 +1,15 @@
+# Stream schedule facts. Only facts already in this repo.
+topic: schedule
+description: When and what SoyPeteTech streams
+facts:
+  - key: regular_streams
+    value: "Usually Tuesdays and Thursdays at 7pm Mountain Time; check soypete.tech for updates"
+    source: configs/faq/entries.yaml
+  - key: stream_topics
+    value: "Live coding in Go (Golang), data engineering, AI/ML, and general software development, plus some meetups and conference talks"
+    source: configs/faq/entries.yaml
+  - key: meetups
+    value: "Helps organize the Utah Go User Group meetups, part of the Forge Utah Foundation"
+    source: configs/faq/entries.yaml
+  - key: next_stream
+    todo: "owner: no source in the repo for the next stream date"

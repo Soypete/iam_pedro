@@ -1,0 +1,14 @@
+# Current projects. Only facts already in this repo.
+topic: projects
+description: What SoyPeteTech is building and teaching
+facts:
+  - key: pedro
+    value: "Pedro is this stream's AI chat bot, running on a local llama.cpp model; its code is at https://github.com/Soypete/iam_pedro"
+    source: "CLAUDE.md (llama.cpp) and the repo remote Soypete/iam_pedro"
+  - key: go_course
+    value: "A Go course on O'Reilly Media; search for SoypeteTech or Miriah Peterson on O'Reilly Learning"
+    source: configs/faq/entries.yaml
+  - key: haikei_labs
+    todo: "owner: what to say about Haikei Labs, Kei and Agentware on stream (plan P-0001 Phase 4)"
+  - key: current_projects
+    todo: "owner: list the current projects Pedro may mention"
