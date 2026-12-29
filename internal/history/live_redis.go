@@ -236,6 +236,17 @@ func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID s
 // the next Add recreates it holding only new IDs, so the set cannot show it
 // holds every message. Each of the user's messages has its hash deleted and its
 // ID removed from the vector, channel and stream sets.
+//
+// Limits:
+//   - A hash that is already gone (expired or evicted, including between the
+//     SCAN and the read) is skipped. DeleteUser does not prune its index
+//     entries; reads do that.
+//   - The author is recorded only in the hash. A vector entry whose hash was
+//     evicted first cannot be attributed to the user, so DeleteUser cannot find
+//     it. It stays until the vector set's TTL or a read prunes it.
+//   - SCAN walks every key in the Redis database and MATCH only filters what it
+//     returns, so the cost is O(keys in the database), not O(this channel's
+//     messages). DeleteUser is meant for rare moderation use, not a hot path.
 func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (int, error) {
 	if err := validChannel(channel); err != nil {
 		return 0, err
