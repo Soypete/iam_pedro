@@ -27,3 +27,20 @@ The twitch ID needs to be available in plain text as it is used in the redirect 
 ```
 ```
 
+
+## Chat tools
+
+Pedro's chat tools are JSON call templates in `configs/tools/`, loaded at
+startup and registered with kei-proxy. Every call is authorized by Kei; if
+kei-proxy is unreachable the tools are denied and Pedro still chats. All
+tools are read-only.
+
+| Tool | Reads | Configure |
+|---|---|---|
+| `web_search` | DuckDuckGo | always on |
+| `info_lookup` | `configs/info/*.yaml` | `-infoDir` |
+| `github_read` | public repos on the allowlist (unauthenticated API) | `-githubAllowlist`; ships empty, which denies every repo |
+| `history_search` | this channel's live chat (Redis), then archived summaries (Postgres) | set `HISTORY_EMBEDDINGS_URL` (OpenAI-compatible base, e.g. pedro-embeddings `http://host:8081/v1`) to enable; `REDIS_URL` adds the live store; `EMBEDDINGS_MODEL` picks the model |
+
+`-toolsDir` points at the templates (default `configs/tools`). The image
+copies `configs/tools` and `configs/info` to `/app/configs/`.

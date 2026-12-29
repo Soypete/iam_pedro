@@ -7,14 +7,20 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Soypete/twitch-llm-bot/ai"
 	"github.com/Soypete/twitch-llm-bot/ai/twitchchat"
 	database "github.com/Soypete/twitch-llm-bot/database"
+	"github.com/Soypete/twitch-llm-bot/duckduckgo"
 	"github.com/Soypete/twitch-llm-bot/faq"
+	"github.com/Soypete/twitch-llm-bot/internal/history"
+	"github.com/Soypete/twitch-llm-bot/internal/pedro"
+	pedrotools "github.com/Soypete/twitch-llm-bot/internal/pedro/tools"
 	"github.com/Soypete/twitch-llm-bot/logging"
 	"github.com/Soypete/twitch-llm-bot/metrics"
 	twitchirc "github.com/Soypete/twitch-llm-bot/twitch"
+	agenttools "github.com/haikeilabs/agentware/go/tools"
 )
 
 func main() {
@@ -25,6 +31,9 @@ func main() {
 	var enableModeration bool
 	var dryRun bool
 	var faqConfig string
+	var toolsDir string
+	var infoDir string
+	var githubAllowlist string
 
 	flag.StringVar(&model, "model", os.Getenv("MODEL"), "The model to use for the LLM")
 	flag.StringVar(&logLevel, "errorLevel", "info", "Log level (debug, info, warn, error)")
@@ -33,6 +42,9 @@ func main() {
 	flag.BoolVar(&enableModeration, "enableModeration", false, "Enable chat moderation system")
 	flag.BoolVar(&dryRun, "modDryRun", false, "Run moderation in dry-run mode (log actions without executing)")
 	flag.StringVar(&faqConfig, "faqConfig", "", "Path to FAQ config file for semantic FAQ responses (e.g., 'configs/faq/entries.yaml')")
+	flag.StringVar(&toolsDir, "toolsDir", "configs/tools", "Directory of Pedro's tool call templates (*.json)")
+	flag.StringVar(&infoDir, "infoDir", "configs/info", "Directory of info_lookup facts (*.yaml)")
+	flag.StringVar(&githubAllowlist, "githubAllowlist", "configs/tools/github-allowlist.yaml", "Public GitHub repos github_read may read; empty denies all")
 	flag.Parse()
 
 	// Initialize logger
@@ -66,7 +78,14 @@ func main() {
 	if embeddingsModel == "" {
 		embeddingsModel = "nomic-embed-text"
 	}
-	twitchllm, err := twitchchat.SetupWithStreamConfig(llmPath, model, streamConfig, logger)
+	chatTools, closeTools, err := setupChatTools(ctx, db, toolsDir, infoDir, githubAllowlist, embeddingsModel, logger)
+	if err != nil {
+		logger.Error("failed to set up pedro's chat tools", "error", err.Error())
+		os.Exit(1)
+	}
+	defer closeTools()
+	twitchllm, err := twitchchat.SetupWithStreamConfig(llmPath, model, streamConfig, logger,
+		pedro.WithTools(chatTools...), pedro.WithChannel(twitchChannel))
 	if err != nil {
 		logger.Error("failed to setup twitch LLM", "error", err.Error())
 		os.Exit(1)
@@ -171,6 +190,52 @@ func main() {
 		}
 	}()
 	Shutdown(ctx, wg, irc, stop, logger)
+}
+
+// twitchChannel is the channel Pedro serves (twitch.peteTwitchChannel). It
+// scopes history_search through the caller context.
+const twitchChannel = "soypetetech"
+
+// setupChatTools builds Pedro's template tools. history_search is added
+// only when HISTORY_EMBEDDINGS_URL (an OpenAI-compatible base such as
+// pedro-embeddings' http://host:8081/v1) is set; it reads the archive in
+// POSTGRES_URL and, when REDIS_URL is set and reachable, the live store.
+// The returned func closes the Redis connection.
+func setupChatTools(ctx context.Context, db *database.Postgres, toolsDir, infoDir, githubAllowlist, embeddingsModel string, logger *logging.Logger) ([]agenttools.Tool, func(), error) {
+	closeFn := func() {}
+	cfg := pedrotools.ChatConfig{
+		TemplatesDir:    toolsDir,
+		InfoDir:         infoDir,
+		GitHubAllowlist: githubAllowlist,
+		Searcher:        pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()),
+	}
+	if embeddingsURL := os.Getenv("HISTORY_EMBEDDINGS_URL"); embeddingsURL == "" {
+		logger.Info("history_search disabled: HISTORY_EMBEDDINGS_URL is not set")
+	} else {
+		hc := &pedrotools.HistorySearchConfig{
+			Embedder: history.NewOpenAIEmbedder(embeddingsURL, "", embeddingsModel, 10*time.Second),
+			Archive:  history.NewPostgresArchiveStore(db.DB()),
+		}
+		if redisURL := os.Getenv("REDIS_URL"); redisURL != "" {
+			pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			live, err := history.NewRedisLiveStoreFromURL(pingCtx, redisURL, 0)
+			cancel()
+			if err != nil {
+				logger.Warn("history_search: live store unavailable, searching the archive only", "error", err.Error())
+			} else {
+				hc.Live = live
+				closeFn = func() { _ = live.Close() }
+			}
+		}
+		cfg.History = hc
+		logger.Info("history_search enabled", "live", hc.Live != nil)
+	}
+	chatTools, err := pedrotools.BuildChatTools(cfg)
+	if err != nil {
+		closeFn()
+		return nil, func() {}, err
+	}
+	return chatTools, closeFn, nil
 }
 
 // setupFAQService initializes the FAQ service from a config file.
