@@ -90,9 +90,9 @@ func LoadInfo(dir string) (map[string]InfoTopic, error) {
 	return topics, nil
 }
 
-// InfoLookup answers questions from the configs/info facts. It is
+// infoLookup answers questions from the configs/info facts. It is
 // read-only: it only reads facts loaded at startup.
-type InfoLookup struct {
+type infoLookup struct {
 	topics   map[string]InfoTopic
 	maxRunes int
 }
@@ -116,7 +116,7 @@ func NewInfoLookup(c *Catalog, topics map[string]InfoTopic) (pedro.SpecTool, err
 	if !slices.Equal(enum, loaded) {
 		return nil, fmt.Errorf("tools: info_lookup topic enum %v does not match the info files %v", enum, loaded)
 	}
-	return c.Bind(InfoLookupName, &InfoLookup{topics: topics, maxRunes: DefaultInfoOutputRunes})
+	return c.Bind(InfoLookupName, &infoLookup{topics: topics, maxRunes: DefaultInfoOutputRunes})
 }
 
 func topicEnum(params map[string]any) ([]string, error) {
@@ -151,7 +151,7 @@ type infoOut struct {
 
 // Execute returns the recorded facts for args["topic"], or the single fact
 // args["key"]. Gaps (todo facts) are never returned.
-func (l *InfoLookup) Execute(_ context.Context, args map[string]any) (*aw.Result, error) {
+func (l *infoLookup) Execute(_ context.Context, args map[string]any) (*aw.Result, error) {
 	name := stringArg(args, "topic")
 	if name == "" {
 		return fail("topic is required"), nil

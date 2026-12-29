@@ -108,10 +108,10 @@ type GitHubReadConfig struct {
 	MaxBody int64
 }
 
-// GitHubRead reads public, allowlisted repositories through the
+// githubRead reads public, allowlisted repositories through the
 // unauthenticated GitHub REST API. It is read-only: GET requests only, and
 // no credential is ever sent.
-type GitHubRead struct {
+type githubRead struct {
 	allow    *GitHubAllowlist
 	base     *url.URL
 	client   *http.Client
@@ -154,7 +154,7 @@ func NewGitHubRead(c *Catalog, cfg GitHubReadConfig) (pedro.SpecTool, error) {
 			return nil
 		},
 	}
-	return c.Bind(GitHubReadName, &GitHubRead{
+	return c.Bind(GitHubReadName, &githubRead{
 		allow:    cfg.Allowlist,
 		base:     base,
 		client:   client,
@@ -183,7 +183,7 @@ type ghOut struct {
 
 // Execute reads args["kind"] from args["repo"]. A repository that is not
 // on the allowlist is refused before any request is made.
-func (g *GitHubRead) Execute(ctx context.Context, args map[string]any) (*aw.Result, error) {
+func (g *githubRead) Execute(ctx context.Context, args map[string]any) (*aw.Result, error) {
 	repo := stringArg(args, "repo")
 	if !validRepo(repo) {
 		return fail("repo must be owner/name"), nil
@@ -218,7 +218,7 @@ func (g *GitHubRead) Execute(ctx context.Context, args map[string]any) (*aw.Resu
 }
 
 // capItems keeps the listed items within the output cap.
-func (g *GitHubRead) capItems(out *ghOut) {
+func (g *githubRead) capItems(out *ghOut) {
 	used := len([]rune(out.Readme))
 	for i, it := range out.Items {
 		used += len([]rune(it.Title)) + len([]rune(it.URL)) + len([]rune(it.Author)) + len(it.SHA) + len(it.Date)
@@ -229,7 +229,7 @@ func (g *GitHubRead) capItems(out *ghOut) {
 	}
 }
 
-func (g *GitHubRead) get(ctx context.Context, path, query, accept string) ([]byte, error) {
+func (g *githubRead) get(ctx context.Context, path, query, accept string) ([]byte, error) {
 	u := *g.base
 	u.Path = strings.TrimRight(u.Path, "/") + path
 	u.RawQuery = query
@@ -258,7 +258,7 @@ func (g *GitHubRead) get(ctx context.Context, path, query, accept string) ([]byt
 	return body, nil
 }
 
-func (g *GitHubRead) readme(ctx context.Context, repo string) (string, error) {
+func (g *githubRead) readme(ctx context.Context, repo string) (string, error) {
 	body, err := g.get(ctx, "/repos/"+repo+"/readme", "", "application/vnd.github.raw+json")
 	if err != nil {
 		return "", err
@@ -266,7 +266,7 @@ func (g *GitHubRead) readme(ctx context.Context, repo string) (string, error) {
 	return ai.TruncateRunes(strings.ToValidUTF8(string(body), ""), g.maxRunes), nil
 }
 
-func (g *GitHubRead) issues(ctx context.Context, repo, endpoint string, skipPulls bool) ([]ghItem, error) {
+func (g *githubRead) issues(ctx context.Context, repo, endpoint string, skipPulls bool) ([]ghItem, error) {
 	// Ask for a few extra issues: the issues endpoint also lists PRs.
 	perPage := g.items
 	if skipPulls {
@@ -309,7 +309,7 @@ func (g *GitHubRead) issues(ctx context.Context, repo, endpoint string, skipPull
 	return items, nil
 }
 
-func (g *GitHubRead) commits(ctx context.Context, repo string) ([]ghItem, error) {
+func (g *githubRead) commits(ctx context.Context, repo string) ([]ghItem, error) {
 	q := url.Values{"per_page": {fmt.Sprint(g.items)}}
 	body, err := g.get(ctx, "/repos/"+repo+"/commits", q.Encode(), "application/vnd.github+json")
 	if err != nil {

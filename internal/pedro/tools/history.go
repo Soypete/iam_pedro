@@ -44,10 +44,10 @@ type HistorySearchConfig struct {
 	Results int
 }
 
-// HistorySearch searches this channel's chat history: live messages first,
+// historySearch searches this channel's chat history: live messages first,
 // then archived summaries. It is read-only. The channel comes from the
 // caller context (pedro.ChannelMetadataKey), never from model arguments.
-type HistorySearch struct {
+type historySearch struct {
 	embed      Embedder
 	live       history.LiveSearcher
 	archive    history.ArchiveSearcher
@@ -68,7 +68,7 @@ func NewHistorySearch(c *Catalog, cfg HistorySearchConfig) (pedro.SpecTool, erro
 	if results <= 0 {
 		results = DefaultHistoryResults
 	}
-	return c.Bind(HistorySearchName, &HistorySearch{
+	return c.Bind(HistorySearchName, &historySearch{
 		embed:      cfg.Embedder,
 		live:       cfg.Live,
 		archive:    cfg.Archive,
@@ -97,7 +97,7 @@ type historyOut struct {
 
 // Execute embeds args["query"] and searches this channel's stores. Any
 // other argument, a "channel" included, is ignored.
-func (h *HistorySearch) Execute(ctx context.Context, args map[string]any) (*aw.Result, error) {
+func (h *historySearch) Execute(ctx context.Context, args map[string]any) (*aw.Result, error) {
 	caller, _ := middleware.CallerFromContext(ctx)
 	channel := caller.Metadata[pedro.ChannelMetadataKey]
 	if channel == "" {
