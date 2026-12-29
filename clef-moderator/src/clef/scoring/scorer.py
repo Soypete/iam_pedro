@@ -13,12 +13,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
+from ..bot.intake import IncomingMessage
 from ..client import ClefResponse, Question, QuestionError, ResponseError
 from ..http import DEFAULT_RETRY, ClefHTTPError
-from ..policy import Policy, Route, decide
+from ..policy import HARASSMENT, Band, Decision, Flag, Policy, Route, decide
 from ..retry import ClefSwapError, ClefWarmUpError, RetryPolicy
+from ..review.cards import THREAT_SOURCE
 from ..review.model import NewFlag
 from ..review.store import ReviewStore
+from ..safety.phrases import PhraseMatcher
 from ..state import format_state
 from .queue import Job, ScoreLog, SqliteQueue, scores_of
 from .window import ModelsError, check_window, idle_for_clef, parse_models
@@ -80,6 +83,7 @@ class Scorer:
         policy: Policy,
         *,
         max_jobs: int = 200,
+        threats: PhraseMatcher | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         retry: RetryPolicy = DEFAULT_RETRY,
         warm_up_s: float = 180.0,
@@ -93,6 +97,9 @@ class Scorer:
         self.questions = questions
         self.policy = policy
         self.max_jobs = max_jobs
+        # A threat phrase list, if wired: a veiled threat Clef did not flag still gets
+        # a review card. Never acts, never pings, never reminds (see _threat_flag).
+        self.threats = threats
         self._clock = clock
         self.retry = retry
         self.warm_up_s = warm_up_s
@@ -154,9 +161,51 @@ class Scorer:
         log.info(report.render())
         return report
 
+    def _threat_flag(self, m: IncomingMessage, at: datetime) -> None:
+        """One review card for a threat-phrase match. Never acts, pings or reminds.
+
+        Only called when Clef gave no flag for the message and it has no flag yet,
+        so Clef's own results are never hidden and no message gets two cards.
+        """
+        assert m.guild_id is not None  # the queue only holds server messages
+        self.review.add_flag(
+            NewFlag(
+                message_id=m.message_id,
+                guild_id=m.guild_id,
+                channel_id=m.channel_id,
+                author_id=m.author_id,
+                jump_url=m.jump_url,
+                text=m.text,
+                posted_at=m.posted_at,
+                scored_at=at,
+                decision=Decision(
+                    Route.REVIEW,
+                    # The matcher is binary: 1.0 is not a Clef score, and the card
+                    # shows no number for it.
+                    (Flag(HARASSMENT, Band.NEEDS_HUMAN, 1.0),),
+                    (),
+                ),
+                source=THREAT_SOURCE,
+            )
+        )
+        log.warning(
+            "message %s: threat phrase matched (Clef did not flag it); card only",
+            m.message_id,
+        )
+
     def _drop(self, job: Job, route: str) -> None:
         m = job.message
-        self.score_log.record(m.message_id, m.channel_id, m.posted_at, self._clock(), route, {})
+        at = self._clock()
+        self.score_log.record(m.message_id, m.channel_id, m.posted_at, at, route, {})
+        if (
+            route == "error"
+            and self.threats is not None
+            and self.threats.match(m.text) is not None
+            and not self.review.has_flag(m.message_id)
+        ):
+            # Clef never gave a score, so nothing is weakened: a threat match still
+            # gets its card.
+            self._threat_flag(m, at)
         self.queue.remove(m.message_id)
 
     async def _score(self, job: Job) -> str:
@@ -201,6 +250,7 @@ class Scorer:
         duplicate_ping = decision.route is Route.OWNER_PING and self.review.has_owner_ping(
             m.message_id
         )
+        threat_card = False
         if duplicate_ping:
             log.info("message %s: self-harm card already posted by the phrase check", m.message_id)
         elif decision.route is not Route.LOG_ONLY:
@@ -218,6 +268,14 @@ class Scorer:
                     decision=decision,
                 )
             )
+        elif (
+            self.threats is not None
+            and self.threats.match(m.text) is not None
+            and not self.review.has_flag(m.message_id)
+        ):
+            # Clef flagged nothing; a veiled threat still gets its card (card only).
+            self._threat_flag(m, scored_at)
+            threat_card = True
         self.score_log.record(
             m.message_id,
             m.channel_id,
@@ -227,4 +285,4 @@ class Scorer:
             scores_of(response),
         )
         self.queue.remove(m.message_id)
-        return "scored" if decision.route is Route.LOG_ONLY else "flagged"
+        return "flagged" if (threat_card or decision.route is not Route.LOG_ONLY) else "scored"

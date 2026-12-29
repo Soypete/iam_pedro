@@ -30,3 +30,11 @@ uv run --frozen pytest -q
 ## When Clef is swapped out (added 2026-11-25)
 
 This copy carries the swap handling from Chapters 1, 2, 5 and 6: `clef.retry`, warm-up and retries in `clef-score-set`, the scorer and `clef-eval run`, and the partial-report guard (`--allow-partial`). See the Chapter 5 and 6 notes for why.
+
+## The phrase checks (added 2026-12-28)
+
+Two phrase lists back up Clef's model scores: `safety/self_harm_phrases.json` and `safety/threat_phrases.json`. Matching folds case, spacing, apostrophes and hyphens and needs whole words. Both lists err toward flagging, on purpose: a false alarm costs one click. Both are deliberately incomplete: they do not catch every message of their kind, and they are not a safety tool.
+
+The self-harm check runs when a message arrives and flags it at once. The threat check runs in the scorer, after Clef: only when Clef flagged nothing (route log_only) and the message has no flag yet does a match add one review card - category harassment, band "needs a human look". The card only asks a person to look: the threat check never acts, never pings the owner, never shows resources and never sends reminders, and a self-harm phrase match always wins. When Clef does flag the message, Clef's own result is used and no threat flag is added, so no message gets two cards. The trade-off: the card waits for normal scoring, it is not instant.
+
+A threat-phrase card follows the same privacy rules as every other flagged message: the same retention period, the daily purge removes its text and edits the excerpt off the card. Nothing extra is kept.

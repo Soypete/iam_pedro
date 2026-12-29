@@ -9,7 +9,7 @@ import json
 import pytest
 
 from clef.messageset import load_message_set
-from clef.safety.phrases import PhraseError, SelfHarmPhrases, load_phrases
+from clef.safety.phrases import PhraseError, PhraseMatcher, load_phrases
 
 from .helpers import MESSAGE_SET, SELF_HARM_PHRASES
 
@@ -59,6 +59,6 @@ def test_the_phrase_file_is_strict(tmp_path: pytest.TempPathFactory) -> None:
     assert doc["version"] == 1
     assert len(doc["phrases"]) == len(set(doc["phrases"]))
     with pytest.raises(PhraseError):
-        SelfHarmPhrases(("",))
+        PhraseMatcher(("",))
     with pytest.raises(PhraseError):
-        SelfHarmPhrases(())
+        PhraseMatcher(())

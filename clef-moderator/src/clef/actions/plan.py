@@ -3,7 +3,7 @@
 The gate order is the safety argument, so it is spelled out:
 
 1. a self-harm card (``Route.OWNER_PING``) or any self-harm flag: no action, ever;
-2. a phrase-check card (not scored by Clef): no action;
+2. a phrase-check card (self-harm or threat; not scored by Clef): no action;
 3. only flags in the ``likely`` band count; "needs a human look" is a card only;
 4. only categories the action policy lists; everything else is a card only;
 5. a flag scored too long after the message was posted: card only (stale);
@@ -16,7 +16,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from ..policy import SELF_HARM, Band, Route
-from ..review.cards import PHRASE_SOURCE
+from ..review.cards import PHRASE_SOURCE, THREAT_SOURCE
 from ..review.model import StoredFlag
 from .model import ActionKind, PlannedAction
 from .policy import ActionPolicy, Step
@@ -37,7 +37,7 @@ def plan_action(
         return None
     if any(f.category == SELF_HARM for f in flag.flags):
         return None
-    if flag.source == PHRASE_SOURCE:
+    if flag.source in (PHRASE_SOURCE, THREAT_SOURCE):
         return None
     if (now - flag.posted_at).total_seconds() > policy.max_action_latency_s:
         return None

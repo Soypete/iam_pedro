@@ -1,9 +1,10 @@
-"""A phrase check for possible self-harm that needs no model.
+"""A phrase matcher for safety lists that need no model score.
 
-Scoring waits for an idle window on the model server, which can take hours.
-A message that matches one of these phrases goes to the owner at once; Clef
-still scores it later. Matching folds case, spacing, apostrophes and hyphens and
-needs whole words. It errs toward flagging, on purpose.
+Two lists use it: self-harm phrases (checked in the gateway, flagged at once
+before Clef scores) and threat phrases (checked in the scorer, only when Clef did
+not flag the message). Matching folds case, spacing, apostrophes and hyphens and
+needs whole words. The lists err toward flagging, on purpose: a false alarm costs
+one click.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ def normalise(text: str) -> str:
     return " ".join(text.split())
 
 
-class SelfHarmPhrases:
+class PhraseMatcher:
     def __init__(self, phrases: Sequence[str]) -> None:
         cleaned = [normalise(p) for p in phrases]
         if not cleaned or any(not p for p in cleaned):
@@ -42,11 +43,11 @@ class SelfHarmPhrases:
         return found.group(0) if found else None
 
 
-def load_phrases(path: Path) -> SelfHarmPhrases:
+def load_phrases(path: Path) -> PhraseMatcher:
     doc = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(doc, dict) or doc.get("version") != 1:
         raise PhraseError(f"{path.name}: expected phrase list version 1")
     phrases = doc.get("phrases")
     if not isinstance(phrases, list) or not all(isinstance(p, str) for p in phrases):
         raise PhraseError(f"{path.name}: phrases must be a list of text")
-    return SelfHarmPhrases(phrases)
+    return PhraseMatcher(phrases)

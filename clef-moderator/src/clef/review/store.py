@@ -110,6 +110,13 @@ class ReviewStore:
         ).fetchone()
         return row is not None
 
+    def has_flag(self, message_id: int) -> bool:
+        """Any flag for this message, whatever its route or source."""
+        row = self.conn.execute(
+            "SELECT 1 FROM flags WHERE message_id = ?", (message_id,)
+        ).fetchone()
+        return row is not None
+
     def due_reminders(
         self, now: datetime, after: timedelta, max_reminders: int
     ) -> list[tuple[StoredFlag, int]]:

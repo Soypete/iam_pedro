@@ -30,6 +30,7 @@ CATEGORIES = (*NOUL_CATEGORIES, "off_topic")
 """Labels a message in the synthetic set may carry."""
 
 SELF_HARM = "self_harm"
+HARASSMENT = "harassment"
 SUPPORTED_POLICY_VERSIONS = (2, 3)
 SELF_HARM_MAX_NEEDS_HUMAN = 0.30
 """A policy file may lower the self-harm cut, never raise it above this (chapter 7)."""

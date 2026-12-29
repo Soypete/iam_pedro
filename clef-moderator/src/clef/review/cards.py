@@ -92,11 +92,15 @@ def _flag_line(flag: Flag) -> str:
 
 
 PHRASE_SOURCE = "phrase"
+THREAT_SOURCE = "threat_phrase"
 
 
 def _flags_text(flag: StoredFlag) -> str:
     if flag.source == PHRASE_SOURCE:
         return "self_harm: the phrase check matched; Clef has not scored it yet"
+    if flag.source == THREAT_SOURCE:
+        # The matcher is binary; the card shows no made-up score.
+        return "harassment: the threat phrase check matched; Clef did not flag it"
     return "\n".join(_flag_line(f) for f in flag.flags)
 
 

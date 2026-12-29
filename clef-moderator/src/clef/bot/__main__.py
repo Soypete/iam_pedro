@@ -51,6 +51,7 @@ DEMO_RESULTS = ROOT / "fixtures" / "results" / "v2.jsonl"
 DEMO_MESSAGE_ID_BASE = 100_000_000_000_000_000
 QUESTIONS = ROOT / "questions" / "v2.json"
 SELF_HARM_PHRASES = ROOT / "safety" / "self_harm_phrases.json"
+THREAT_PHRASES = ROOT / "safety" / "threat_phrases.json"
 POLICY = ROOT / "policy" / "v3.json"
 
 
@@ -136,6 +137,7 @@ def build_scorer(config: BotConfig, queue: SqliteQueue, store: ReviewStore) -> S
         load_questions(QUESTIONS),
         load_policy(POLICY),
         max_jobs=config.scoring.max_jobs_per_window,
+        threats=load_phrases(THREAT_PHRASES),
     )
 
 

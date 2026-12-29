@@ -26,7 +26,7 @@ from ..review.model import NewFlag
 from ..review.service import ReviewService
 from ..safety.never import NeverAutomateError, missing_permissions, permission_violations
 from ..safety.outbox import ReviewOutbox
-from ..safety.phrases import SelfHarmPhrases
+from ..safety.phrases import PhraseMatcher
 from ..scoring.purge import purge, purge_cards
 from ..scoring.queue import SqliteQueue
 from ..scoring.scorer import Scorer, WindowReport
@@ -138,7 +138,7 @@ class ModeratorBot(discord.Client):
         review: ReviewService,
         *,
         scorer: Scorer | None = None,
-        phrases: SelfHarmPhrases | None = None,
+        phrases: PhraseMatcher | None = None,
         actions: ActionRunner | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
