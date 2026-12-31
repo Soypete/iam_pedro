@@ -956,6 +956,27 @@ func TestRedisLiveStore_RejectsInvalidChannel(t *testing.T) {
 	}
 }
 
+// TestRedisLiveStore_AddRejectsInvalidID: a message ID is a key segment, so it
+// follows the channel rule. Otherwise Add would store "x:y" and DeleteUser,
+// which skips scanned IDs containing ':', could never delete it.
+func TestRedisLiveStore_AddRejectsInvalidID(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	for _, id := range []string{"x:y", "x*", "x?", "x[", "x]", `x\y`} {
+		if err := store.Add(ctx, testMsg(id, "u", "s1", []float32{1, 0}, time.Now())); err == nil {
+			t.Errorf("Add: expected an error for message ID %q", id)
+		}
+	}
+	if got, _ := store.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
+		t.Errorf("no message with an invalid ID may be stored, got %+v", got)
+	}
+	if err := store.Add(ctx, testMsg("3f2b9c1e-uuid_ok", "u", "s1", nil, time.Now())); err != nil {
+		t.Errorf("a UUID-style ID must be accepted: %v", err)
+	}
+}
+
 func TestEscapeGlob(t *testing.T) {
 	if got, want := escapeGlob(`a*b?c[d]e\f`), `a\*b\?c\[d\]e\\f`; got != want {
 		t.Errorf("escapeGlob = %q, want %q", got, want)

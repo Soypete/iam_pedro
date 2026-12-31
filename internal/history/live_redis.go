@@ -318,13 +318,12 @@ func (s *RedisLiveStore) scanMessageIDs(ctx context.Context, channel string) ([]
 	}
 }
 
-// escapeGlob escapes the characters Redis treats as glob syntax in a MATCH
-// pattern, so s is matched literally.
+// escapeGlob escapes redisGlobChars in s, so a MATCH pattern matches s
+// literally.
 func escapeGlob(s string) string {
 	var b strings.Builder
 	for _, r := range s {
-		switch r {
-		case '*', '?', '[', ']', '\\':
+		if strings.ContainsRune(redisGlobChars, r) {
 			b.WriteByte('\\')
 		}
 		b.WriteRune(r)
