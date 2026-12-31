@@ -873,6 +873,46 @@ func TestRedisLiveStore_DeleteUserHashGoneAfterScan(t *testing.T) {
 	}
 }
 
+// TestRedisLiveStore_DeleteUserRetryAfterPartialFailure: a failure partway
+// through returns 0 and may leave some messages unindexed but not deleted. A
+// retry finds them by their hashes and completes the deletion.
+func TestRedisLiveStore_DeleteUserRetryAfterPartialFailure(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("a1", "alice", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("a2", "alice", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	f.vremErrs = map[string]error{"a2": errors.New("connection reset")}
+
+	removed, err := store.DeleteUser(ctx, "soypetetech", "alice")
+	if err == nil {
+		t.Fatal("expected the VRem error to be returned")
+	}
+	if removed != 0 {
+		t.Errorf("expected 0 on error, got %d", removed)
+	}
+
+	f.vremErrs = nil
+	removed, err = store.DeleteUser(ctx, "soypetetech", "alice")
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if removed != 2 {
+		t.Errorf("expected the retry to remove both messages, got %d", removed)
+	}
+	for _, id := range []string{"a1", "a2"} {
+		if f.hashExists(msgKey("soypetetech", id)) {
+			t.Errorf("hash for %s must be deleted after the retry", id)
+		}
+		assertPruned(t, f, "soypetetech", "s1", id)
+	}
+}
+
 // TestRedisLiveStore_DeleteUserScanError ensures a failed SCAN is returned,
 // not reported as zero messages removed.
 func TestRedisLiveStore_DeleteUserScanError(t *testing.T) {
