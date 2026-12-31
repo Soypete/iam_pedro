@@ -947,6 +947,13 @@ func TestRedisLiveStore_RejectsInvalidChannel(t *testing.T) {
 		if _, err := store.DeleteUser(ctx, ch, "u"); err == nil {
 			t.Errorf("DeleteUser: expected an error for channel %q", ch)
 		}
+		// The channel is checked before the empty-IDs early return.
+		if err := store.RemoveMessages(ctx, ch, "s1", nil); err == nil {
+			t.Errorf("RemoveMessages (no IDs): expected an error for channel %q", ch)
+		}
+		if err := store.RemoveMessages(ctx, ch, "s1", []string{"m1"}); err == nil {
+			t.Errorf("RemoveMessages: expected an error for channel %q", ch)
+		}
 	}
 	if len(f.scanCalls) != 0 {
 		t.Errorf("an invalid channel must be rejected before any SCAN, got %d calls", len(f.scanCalls))

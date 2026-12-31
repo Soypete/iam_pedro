@@ -203,8 +203,12 @@ func (s *RedisLiveStore) StreamMessages(ctx context.Context, channel, streamID s
 
 // RemoveMessages removes exactly the live messages with the given IDs from
 // this stream. It does not re-read the stream, so a message added after the
-// caller's snapshot is taken is left untouched.
+// caller's snapshot is taken is left untouched. An invalid channel is an
+// error even when ids is empty.
 func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error {
+	if err := validChannel(channel); err != nil {
+		return err
+	}
 	if len(ids) == 0 {
 		return nil
 	}
