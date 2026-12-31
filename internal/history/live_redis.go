@@ -203,8 +203,12 @@ func (s *RedisLiveStore) StreamMessages(ctx context.Context, channel, streamID s
 
 // RemoveMessages removes exactly the live messages with the given IDs from
 // this stream. It does not re-read the stream, so a message added after the
-// caller's snapshot is taken is left untouched.
+// caller's snapshot is taken is left untouched. An invalid channel is an
+// error even when ids is empty.
 func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error {
+	if err := validChannel(channel); err != nil {
+		return err
+	}
 	if len(ids) == 0 {
 		return nil
 	}
@@ -318,13 +322,12 @@ func (s *RedisLiveStore) scanMessageIDs(ctx context.Context, channel string) ([]
 	}
 }
 
-// escapeGlob escapes the characters Redis treats as glob syntax in a MATCH
-// pattern, so s is matched literally.
+// escapeGlob escapes redisGlobChars in s, so a MATCH pattern matches s
+// literally.
 func escapeGlob(s string) string {
 	var b strings.Builder
 	for _, r := range s {
-		switch r {
-		case '*', '?', '[', ']', '\\':
+		if strings.ContainsRune(redisGlobChars, r) {
 			b.WriteByte('\\')
 		}
 		b.WriteRune(r)

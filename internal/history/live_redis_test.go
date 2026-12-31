@@ -873,6 +873,46 @@ func TestRedisLiveStore_DeleteUserHashGoneAfterScan(t *testing.T) {
 	}
 }
 
+// TestRedisLiveStore_DeleteUserRetryAfterPartialFailure: a failure partway
+// through returns 0 and may leave some messages unindexed but not deleted. A
+// retry finds them by their hashes and completes the deletion.
+func TestRedisLiveStore_DeleteUserRetryAfterPartialFailure(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	if err := store.Add(ctx, testMsg("a1", "alice", "s1", []float32{1, 0}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(ctx, testMsg("a2", "alice", "s1", []float32{0, 1}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	f.vremErrs = map[string]error{"a2": errors.New("connection reset")}
+
+	removed, err := store.DeleteUser(ctx, "soypetetech", "alice")
+	if err == nil {
+		t.Fatal("expected the VRem error to be returned")
+	}
+	if removed != 0 {
+		t.Errorf("expected 0 on error, got %d", removed)
+	}
+
+	f.vremErrs = nil
+	removed, err = store.DeleteUser(ctx, "soypetetech", "alice")
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if removed != 2 {
+		t.Errorf("expected the retry to remove both messages, got %d", removed)
+	}
+	for _, id := range []string{"a1", "a2"} {
+		if f.hashExists(msgKey("soypetetech", id)) {
+			t.Errorf("hash for %s must be deleted after the retry", id)
+		}
+		assertPruned(t, f, "soypetetech", "s1", id)
+	}
+}
+
 // TestRedisLiveStore_DeleteUserScanError ensures a failed SCAN is returned,
 // not reported as zero messages removed.
 func TestRedisLiveStore_DeleteUserScanError(t *testing.T) {
@@ -947,12 +987,46 @@ func TestRedisLiveStore_RejectsInvalidChannel(t *testing.T) {
 		if _, err := store.DeleteUser(ctx, ch, "u"); err == nil {
 			t.Errorf("DeleteUser: expected an error for channel %q", ch)
 		}
+		// The channel is checked before the empty-IDs early return.
+		if err := store.RemoveMessages(ctx, ch, "s1", nil); err == nil {
+			t.Errorf("RemoveMessages (no IDs): expected an error for channel %q", ch)
+		}
+		if err := store.RemoveMessages(ctx, ch, "s1", []string{"m1"}); err == nil {
+			t.Errorf("RemoveMessages: expected an error for channel %q", ch)
+		}
+		if _, err := store.StreamMessages(ctx, ch, "s1"); !errors.Is(err, ErrInvalidChannel) {
+			t.Errorf("expected ErrInvalidChannel for channel %q, got %v", ch, err)
+		}
+		if err := store.Add(ctx, m); !errors.Is(err, ErrInvalidChannel) {
+			t.Errorf("Add: expected ErrInvalidChannel for channel %q, got %v", ch, err)
+		}
 	}
 	if len(f.scanCalls) != 0 {
 		t.Errorf("an invalid channel must be rejected before any SCAN, got %d calls", len(f.scanCalls))
 	}
 	if err := validChannel("soypetetech_2"); err != nil {
 		t.Errorf("a Twitch login must be valid: %v", err)
+	}
+}
+
+// TestRedisLiveStore_AddRejectsInvalidID: a message ID is a key segment, so it
+// follows the channel rule. Otherwise Add would store "x:y" and DeleteUser,
+// which skips scanned IDs containing ':', could never delete it.
+func TestRedisLiveStore_AddRejectsInvalidID(t *testing.T) {
+	f := newFakeRedis()
+	store := newRedisLiveStoreForTest(f, time.Hour)
+	ctx := context.Background()
+
+	for _, id := range []string{"x:y", "x*", "x?", "x[", "x]", `x\y`} {
+		if err := store.Add(ctx, testMsg(id, "u", "s1", []float32{1, 0}, time.Now())); err == nil {
+			t.Errorf("Add: expected an error for message ID %q", id)
+		}
+	}
+	if got, _ := store.StreamMessages(ctx, "soypetetech", "s1"); len(got) != 0 {
+		t.Errorf("no message with an invalid ID may be stored, got %+v", got)
+	}
+	if err := store.Add(ctx, testMsg("3f2b9c1e-uuid_ok", "u", "s1", nil, time.Now())); err != nil {
+		t.Errorf("a UUID-style ID must be accepted: %v", err)
 	}
 }
 
