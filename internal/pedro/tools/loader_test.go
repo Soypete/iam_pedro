@@ -119,6 +119,9 @@ func TestBind(t *testing.T) {
 	if _, err := c.Bind(InfoLookupName, nil); err == nil {
 		t.Error("Bind(nil handler) error = nil")
 	}
+	if _, err := c.Bind(InfoLookupName, HandlerFunc(nil)); err == nil {
+		t.Error("Bind(typed-nil HandlerFunc) error = nil")
+	}
 	tool, err := c.Bind(InfoLookupName, HandlerFunc(func(context.Context, map[string]any) (*aw.Result, error) {
 		return &aw.Result{Success: true, Output: "x"}, nil
 	}))

@@ -167,6 +167,9 @@ func (c *Catalog) Bind(name string, handler Handler) (pedro.SpecTool, error) {
 	if handler == nil {
 		return nil, fmt.Errorf("tools: template %q has no handler", name)
 	}
+	if f, ok := handler.(HandlerFunc); ok && f == nil {
+		return nil, fmt.Errorf("tools: template %q has a nil HandlerFunc", name)
+	}
 	return &templateTool{spec: spec, handler: handler}, nil
 }
 
