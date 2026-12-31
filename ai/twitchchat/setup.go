@@ -3,21 +3,24 @@ package twitchchat
 
 import (
 	"fmt"
+	"strings"
+	"sync"
 
 	"github.com/Soypete/twitch-llm-bot/ai"
 	"github.com/Soypete/twitch-llm-bot/duckduckgo"
+	"github.com/Soypete/twitch-llm-bot/internal/pedro"
 	"github.com/Soypete/twitch-llm-bot/logging"
-	"github.com/tmc/langchaingo/llms"
-	"github.com/tmc/langchaingo/llms/openai"
+	"github.com/haikeilabs/agentware/go/llm"
+	"github.com/haikeilabs/agentware/go/tools"
 )
 
-// Client is a client for interacting with the OpenAI LLM and the database.
+// Client is a client for interacting with Pedro's agent and the database.
 type Client struct {
-	llm            llms.Model
-	chatHistory    []llms.MessageContent
+	agent          *pedro.Agent
+	chatHistory    []llm.Message
+	historyMu      sync.Mutex // guards chatHistory
 	modelName      string
 	logger         *logging.Logger
-	ddgClient      *duckduckgo.Client
 	streamConfig   string
 	streamAddendum string
 }
@@ -36,29 +39,37 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 	logger.Info("setting up twitch chat LLM client", "path", llmPath, "streamConfig", streamConfigPath)
 
 	// Ensure the path ends with /v1 for OpenAI-compatible API
-	if llmPath != "" && llmPath[len(llmPath)-3:] != "/v1" {
+	if llmPath != "" && !strings.HasSuffix(llmPath, "/v1") {
 		llmPath = llmPath + "/v1"
 		logger.Info("appended /v1 to LLM path", "fullPath", llmPath)
 	}
 
-	opts := []openai.Option{
-		openai.WithBaseURL(llmPath),
-		openai.WithModel(modelName),
-	}
-	llm, err := openai.New(opts...)
+	// Kei configuration: the agent resolves Pedro's service principal from
+	// KEI_SERVICE_PRINCIPAL_NAME and uses it for both the kei-proxy socket
+	// session (KEI_RUNTIME_SOCKET_PATH, which a service principal
+	// requires) and the default policy/audit subject. Without a socket the
+	// deprecated kei-proxy subprocess is used; when kei-proxy is
+	// unreachable at request time, tool calls are denied and Pedro still
+	// answers chat. The viewer is never the caller.
+	agent, err := pedro.New(pedro.Config{
+		ModelEndpoint: llmPath,
+		ModelName:     modelName,
+		Tools:         []tools.Tool{pedro.NewWebSearchTool(pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()))},
+		Source:        "twitch",
+		// Twitch chat answers must stay fast: one tool round (a web
+		// search) plus the final reply, then stop.
+		MaxIterations: 2,
+		Logger:        logger.Logger,
+	})
 	if err != nil {
-		logger.Error("failed to create OpenAI LLM", "error", err.Error())
-		return nil, fmt.Errorf("failed to create OpenAI LLM: %w", err)
+		logger.Error("failed to create pedro agent", "error", err.Error())
+		return nil, fmt.Errorf("failed to create pedro agent: %w", err)
 	}
-
-	// Initialize DuckDuckGo client
-	ddgClient := duckduckgo.NewClient()
 
 	client := &Client{
-		llm:          llm,
+		agent:        agent,
 		modelName:    modelName,
 		logger:       logger,
-		ddgClient:    ddgClient,
 		streamConfig: streamConfigPath,
 	}
 

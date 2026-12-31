@@ -19,6 +19,8 @@ var (
 	TwitchConnectionCount      = expvar.NewInt("twitch_connection_count")
 	TwitchMessageRecievedCount = expvar.NewInt("twitch_message_recieved_count")
 	TwitchMessageSentCount     = expvar.NewInt("twitch_message_sent_count")
+	TwitchChatTurnDroppedCount = expvar.NewInt("twitch_chat_turn_dropped_count")
+	TwitchChatTurnApologyCount = expvar.NewInt("twitch_chat_turn_apology_count")
 	WebSearchSuccessCount      = expvar.NewInt("web_search_success_count")
 	WebSearchFailCount         = expvar.NewInt("web_search_fail_count")
 	FAQCheckCount              = expvar.NewInt("faq_check_count")
@@ -78,6 +80,8 @@ func SetupServer() *Server {
 	TwitchConnectionCount.Set(0)
 	TwitchMessageRecievedCount.Set(0)
 	TwitchMessageSentCount.Set(0)
+	TwitchChatTurnDroppedCount.Set(0)
+	TwitchChatTurnApologyCount.Set(0)
 	WebSearchSuccessCount.Set(0)
 	WebSearchFailCount.Set(0)
 	ModActionTotal.Set(0)
@@ -96,22 +100,24 @@ func SetupServer() *Server {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		collectors.NewExpvarCollector(
 			map[string]*prometheus.Desc{
-				"twitch_connection_count":       prometheus.NewDesc("twitch_connection_count", "number of times twitch connection was established", nil, nil),
-				"twitch_message_recieved_count": prometheus.NewDesc("twitch_message_recieved_count", "number of times twitch recieved a message", nil, nil),
-				"twitch_message_sent_count":     prometheus.NewDesc("twitch_message_sent_count", "number of times twitch sent a message", nil, nil),
-				"empty_llm_response_count":      prometheus.NewDesc("empty_llm_response_count", "number of times llm responded with and empty string ", nil, nil),
-				"successful_llm_gen_count":      prometheus.NewDesc("successful_llm_gen_count", "number of times llm generated a valid response", nil, nil),
-				"failed_llm_gen_count":          prometheus.NewDesc("failed_llm_gen_count", "number of times errors occured in llm generation", nil, nil),
-				"web_search_success_count":      prometheus.NewDesc("web_search_success_count", "number of successful web searches", nil, nil),
-				"web_search_fail_count":         prometheus.NewDesc("web_search_fail_count", "number of failed web searches", nil, nil),
-				"mod_action_total":              prometheus.NewDesc("mod_action_total", "total number of moderation actions", nil, nil),
-				"mod_action_success":            prometheus.NewDesc("mod_action_success", "number of successful moderation actions", nil, nil),
-				"mod_action_failed":             prometheus.NewDesc("mod_action_failed", "number of failed moderation actions", nil, nil),
-				"mod_action_no_action":          prometheus.NewDesc("mod_action_no_action", "number of no-action moderation decisions", nil, nil),
-				"faq_check_count":               prometheus.NewDesc("faq_check_count", "number of FAQ checks performed", nil, nil),
-				"faq_match_count":               prometheus.NewDesc("faq_match_count", "number of FAQ matches found", nil, nil),
-				"faq_response_sent_count":       prometheus.NewDesc("faq_response_sent_count", "number of FAQ responses sent", nil, nil),
-				"faq_check_fail_count":          prometheus.NewDesc("faq_check_fail_count", "number of FAQ check failures", nil, nil),
+				"twitch_connection_count":        prometheus.NewDesc("twitch_connection_count", "number of times twitch connection was established", nil, nil),
+				"twitch_message_recieved_count":  prometheus.NewDesc("twitch_message_recieved_count", "number of times twitch recieved a message", nil, nil),
+				"twitch_message_sent_count":      prometheus.NewDesc("twitch_message_sent_count", "number of times twitch sent a message", nil, nil),
+				"twitch_chat_turn_dropped_count": prometheus.NewDesc("twitch_chat_turn_dropped_count", "number of chat turns dropped because the turn queue was full", nil, nil),
+				"twitch_chat_turn_apology_count": prometheus.NewDesc("twitch_chat_turn_apology_count", "number of chat turns that ended in an apology to the viewer", nil, nil),
+				"empty_llm_response_count":       prometheus.NewDesc("empty_llm_response_count", "number of times llm responded with and empty string ", nil, nil),
+				"successful_llm_gen_count":       prometheus.NewDesc("successful_llm_gen_count", "number of times llm generated a valid response", nil, nil),
+				"failed_llm_gen_count":           prometheus.NewDesc("failed_llm_gen_count", "number of times errors occured in llm generation", nil, nil),
+				"web_search_success_count":       prometheus.NewDesc("web_search_success_count", "number of successful web searches", nil, nil),
+				"web_search_fail_count":          prometheus.NewDesc("web_search_fail_count", "number of failed web searches", nil, nil),
+				"mod_action_total":               prometheus.NewDesc("mod_action_total", "total number of moderation actions", nil, nil),
+				"mod_action_success":             prometheus.NewDesc("mod_action_success", "number of successful moderation actions", nil, nil),
+				"mod_action_failed":              prometheus.NewDesc("mod_action_failed", "number of failed moderation actions", nil, nil),
+				"mod_action_no_action":           prometheus.NewDesc("mod_action_no_action", "number of no-action moderation decisions", nil, nil),
+				"faq_check_count":                prometheus.NewDesc("faq_check_count", "number of FAQ checks performed", nil, nil),
+				"faq_match_count":                prometheus.NewDesc("faq_match_count", "number of FAQ matches found", nil, nil),
+				"faq_response_sent_count":        prometheus.NewDesc("faq_response_sent_count", "number of FAQ responses sent", nil, nil),
+				"faq_check_fail_count":           prometheus.NewDesc("faq_check_fail_count", "number of FAQ check failures", nil, nil),
 			},
 		),
 		// Register moderation metrics

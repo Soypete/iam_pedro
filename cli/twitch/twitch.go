@@ -153,7 +153,7 @@ func main() {
 				}
 				continue
 			}
-			if err := irc.Client.Connect(); err != nil {
+			if err := irc.Connect(); err != nil {
 				if strings.Contains(err.Error(), "login authentication failed") {
 					logger.Warn("auth failed, attempting refresh/re-auth")
 					if authErr := irc.AuthTwitch(ctx); authErr != nil {
@@ -219,7 +219,7 @@ func Shutdown(ctx context.Context, wg *sync.WaitGroup, irc *twitchirc.IRC, stop 
 	ctx.Done()
 
 	if irc != nil {
-		err := irc.Client.Disconnect()
+		err := irc.Disconnect()
 		if err != nil {
 			logger.Error("error disconnecting twitch client", "error", err.Error())
 		}

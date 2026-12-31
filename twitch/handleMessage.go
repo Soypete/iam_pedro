@@ -2,10 +2,10 @@ package twitchirc
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
-	"github.com/Soypete/twitch-llm-bot/ai/twitchchat"
 	"github.com/Soypete/twitch-llm-bot/metrics"
 	types "github.com/Soypete/twitch-llm-bot/types"
 	v2 "github.com/gempir/go-twitch-irc/v2"
@@ -70,48 +70,73 @@ func (irc *IRC) HandleChat(ctx context.Context, msg v2.PrivateMessage) {
 	if strings.Contains(chat.Text, "Pedro") || strings.Contains(chat.Text, "pedro") || strings.Contains(chat.Text, "soy_llm_bot") {
 		irc.logger.Debug("processing message that mentions bot")
 
-		messageID, err := irc.db.InsertMessage(ctx, chat)
-		if err != nil {
-			irc.logger.Error("failed to insert message into types", "error", err.Error())
-			return
+		// Enqueue the turn and return: the LLM call must not block the
+		// go-twitch-irc callback. When the queue is full, drop the message
+		// rather than block the callback.
+		select {
+		case irc.chatTurnCh <- chat:
+		default:
+			metrics.TwitchChatTurnDroppedCount.Add(1)
+			irc.logger.Warn("chat turn queue full, dropping message", "user", chat.Username)
 		}
-
-		irc.logger.Debug("message inserted into types", "messageID", messageID)
-		resp, err := irc.llm.SingleMessageResponse(ctx, chat, messageID)
-		if err != nil {
-			irc.logger.Error("failed to get response from LLM", "error", err.Error(), "messageID", messageID)
-			return
-		}
-
-		// Check if this is a web search request
-		if resp.WebSearch != nil {
-			irc.logger.Debug("web search requested", "query", resp.WebSearch.Query, "messageID", messageID)
-
-			// Send immediate response
-			err = irc.db.InsertResponse(ctx, resp, irc.modelName)
-			if err != nil {
-				irc.logger.Error("failed to insert immediate response into database", "error", err.Error(), "messageID", resp.UUID)
-			}
-			irc.Client.Say(peteTwitchChannel, resp.Text)
-			metrics.TwitchMessageSentCount.Add(1)
-
-			// Start async web search
-			if twitchLLM, ok := irc.llm.(*twitchchat.Client); ok {
-				go twitchLLM.ExecuteWebSearch(ctx, resp.WebSearch, irc.asyncResponseCh)
-			} else {
-				irc.logger.Error("LLM client does not support web search")
-			}
-			return
-		}
-
-		err = irc.db.InsertResponse(ctx, resp, irc.modelName)
-		if err != nil {
-			irc.logger.Error("failed to insert response into types", "error", err.Error(), "messageID", resp.UUID)
-			// continue to send the response even if it fails to insert into the types
-		}
-		// Don't log the actual response content to protect privacy
-		irc.logger.Debug("sending response to Twitch", "messageID", resp.UUID, "responseLength", len(resp.Text))
-		irc.Client.Say(peteTwitchChannel, resp.Text)
-		metrics.TwitchMessageSentCount.Add(1)
 	}
+}
+
+// handleChatTurns runs chat turns one at a time, off the IRC callback. It
+// stops when ctx is canceled.
+func (irc *IRC) handleChatTurns(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			irc.logger.Info("shutting down chat turn worker")
+			return
+		case chat := <-irc.chatTurnCh:
+			// The context may have been canceled while the message sat in
+			// the queue; a shutdown is not a turn to run.
+			if err := ctx.Err(); err != nil {
+				irc.logger.Info("shutting down chat turn worker", "reason", err)
+				return
+			}
+			irc.runChatTurn(ctx, chat)
+		}
+	}
+}
+
+// runChatTurn is one chat turn: persist the message, get the LLM response,
+// persist the response, and send it to chat.
+func (irc *IRC) runChatTurn(ctx context.Context, chat types.TwitchMessage) {
+	messageID, err := irc.db.InsertMessage(ctx, chat)
+	if err != nil {
+		irc.logger.Error("failed to insert message into types", "error", err.Error())
+		return
+	}
+
+	irc.logger.Debug("message inserted into types", "messageID", messageID)
+	resp, err := irc.llm.SingleMessageResponse(ctx, chat, messageID)
+	if err != nil {
+		// A shutdown cancel is a normal stop, not a failure.
+		if errors.Is(err, context.Canceled) {
+			irc.logger.Info("chat turn canceled during shutdown", "messageID", messageID)
+			return
+		}
+		irc.logger.Error("failed to get response from LLM", "error", err.Error(), "messageID", messageID)
+		return
+	}
+
+	err = irc.db.InsertResponse(ctx, resp, irc.modelName)
+	if err != nil {
+		irc.logger.Error("failed to insert response into types", "error", err.Error(), "messageID", resp.UUID)
+		// continue to send the response even if it fails to insert into the types
+	}
+	// Don't log the actual response content to protect privacy
+	irc.logger.Debug("sending response to Twitch", "messageID", resp.UUID, "responseLength", len(resp.Text))
+	// The worker can outlive a reconnect: ConnectIRC swaps the client, so
+	// read it through the guarded accessor.
+	client := irc.currentClient()
+	if client == nil {
+		irc.logger.Warn("no IRC client, dropping response", "messageID", resp.UUID)
+		return
+	}
+	client.Say(peteTwitchChannel, resp.Text)
+	metrics.TwitchMessageSentCount.Add(1)
 }

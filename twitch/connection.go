@@ -22,13 +22,18 @@ import (
 
 const peteTwitchChannel = "soypetetech"
 
+// chatTurnQueueSize is how many chat turns may wait for the worker before
+// new ones are dropped.
+const chatTurnQueueSize = 8
+
 // IRC Connection to the twitch IRC server.
 type IRC struct {
 	db                       database.ChatResponseWriter
 	modDB                    database.ModActionWriter
 	modelName                string
 	wg                       *sync.WaitGroup
-	Client                   *v2.Client
+	clientMu                 sync.RWMutex // guards client
+	client                   *v2.Client
 	tok                      *oauth2.Token
 	tokenRefreshTime         time.Time     // Time when the token was last refreshed
 	connectedToken           string        // access token the IRC client was built with
@@ -49,6 +54,8 @@ type IRC struct {
 	handlerOnce              sync.Once
 	logger                   *logging.Logger
 	asyncResponseCh          chan types.TwitchMessage
+	chatTurnCh               chan types.TwitchMessage
+	chatTurnWorkerOnce       sync.Once // starts the chat turn worker exactly once
 
 	// Moderation system
 	modMonitor    *moderation.Monitor
@@ -83,6 +90,7 @@ func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName 
 		modelName:       modelName,
 		logger:          logger,
 		asyncResponseCh: make(chan types.TwitchMessage, 10),
+		chatTurnCh:      make(chan types.TwitchMessage, chatTurnQueueSize),
 		modConfig:       modConfig,
 	}
 
@@ -190,9 +198,12 @@ func (irc *IRC) GetAsyncResponseChannel() chan<- types.TwitchMessage {
 	return irc.asyncResponseCh
 }
 
-// connectIRC gets the auth and connects to the twitch IRC server for channel.
+// ConnectIRC gets the auth and connects to the twitch IRC server.
 func (irc *IRC) ConnectIRC(ctx context.Context, wg *sync.WaitGroup) error {
 	irc.logger.Info("connecting to twitch IRC")
+	// The chat turn worker runs for the life of the process, not per
+	// connection: reconnects swap the IRC client, never the worker.
+	irc.startChatTurnWorker(ctx)
 	// Read the token once and record it: the client is built with exactly
 	// this value, so a token that was refreshed after the connect is
 	// detected on re-auth instead of being treated as rejected.
@@ -268,14 +279,59 @@ func (irc *IRC) ConnectIRC(ctx context.Context, wg *sync.WaitGroup) error {
 
 	c.Say(peteTwitchChannel, "Hello, my name is Pedro_el_asistente I am here to help you.")
 
-	// Start async response handler
-	go irc.handleAsyncResponses(ctx)
+	// Publish the client before starting the async response handler, so
+	// the handler never sees a nil client for this connection.
+	irc.clientMu.Lock()
+	irc.client = c
+	irc.clientMu.Unlock()
 
-	irc.Client = c
+	// Start the async response handler
+	go irc.handleAsyncResponses(ctx)
 	return nil
 }
 
-// handleAsyncResponses listens for async responses (like web search results and FAQ matches) and sends them to chat
+// currentClient returns the current IRC client, or nil if there is none.
+func (irc *IRC) currentClient() *v2.Client {
+	irc.clientMu.RLock()
+	defer irc.clientMu.RUnlock()
+	return irc.client
+}
+
+// Connect connects the current IRC client.
+func (irc *IRC) Connect() error {
+	client := irc.currentClient()
+	if client == nil {
+		return errors.New("twitch: no IRC client to connect")
+	}
+	return client.Connect()
+}
+
+// Disconnect disconnects the current IRC client, if any.
+func (irc *IRC) Disconnect() error {
+	irc.clientMu.Lock()
+	defer irc.clientMu.Unlock()
+	if irc.client == nil {
+		return nil
+	}
+	return irc.client.Disconnect()
+}
+
+// startChatTurnWorker starts the chat turn worker (turns run off the IRC
+// callback) exactly once, even though ConnectIRC runs on every reconnect.
+// The worker is tracked in irc.wg.
+func (irc *IRC) startChatTurnWorker(ctx context.Context) {
+	irc.chatTurnWorkerOnce.Do(func() {
+		irc.wg.Add(1)
+		go func() {
+			defer irc.wg.Done()
+			irc.handleChatTurns(ctx)
+		}()
+	})
+}
+
+// handleAsyncResponses listens for async responses (FAQ matches) and sends
+// them to chat. Web search results no longer flow through here: they run
+// inside the agent loop of a chat turn.
 func (irc *IRC) handleAsyncResponses(ctx context.Context) {
 	for {
 		select {
@@ -299,8 +355,14 @@ func (irc *IRC) handleAsyncResponses(ctx context.Context) {
 				irc.logger.Debug("FAQ response, skipping database insert")
 			}
 
-			// Send the response to Twitch chat
-			irc.Client.Say(peteTwitchChannel, response.Text)
+			// Send the response to Twitch chat. A nil client means a
+			// reconnect swapped it; keep waiting for the next response.
+			client := irc.currentClient()
+			if client == nil {
+				irc.logger.Warn("no IRC client, dropping async response", "messageID", response.UUID)
+				continue
+			}
+			client.Say(peteTwitchChannel, response.Text)
 			metrics.TwitchMessageSentCount.Add(1)
 		}
 	}
