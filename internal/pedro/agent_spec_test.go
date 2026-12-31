@@ -3,12 +3,16 @@ package pedro
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/Soypete/twitch-llm-bot/metrics"
 
+	"github.com/haikeilabs/agentware/go/kei/evaluator"
+	"github.com/haikeilabs/agentware/go/kei/runtimesocket"
+	"github.com/haikeilabs/agentware/go/kei/toolsync"
 	"github.com/haikeilabs/agentware/go/llm"
 	"github.com/haikeilabs/agentware/go/middleware"
 	"github.com/haikeilabs/agentware/go/tools"
@@ -240,5 +244,52 @@ func TestRegistrationFromSpec_harnessTool(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("registrationFromSpec() = %+v, want %+v", got, want)
+	}
+}
+
+func TestAgent_RegisterTools_permanentErrorsAreNotRetried(t *testing.T) {
+	refused := &runtimesocket.Error{Class: evaluator.ReasonProxyError, Code: "invalid_manifest"}
+	noCode := &runtimesocket.Error{Class: evaluator.ReasonProxyError}
+	unavailable := &runtimesocket.Error{Class: evaluator.ReasonProxyUnavailable}
+	tests := []struct {
+		name         string
+		errs         []error
+		badSpec      bool
+		wantRejected bool
+		wantSends    int
+	}{
+		{name: "kei-proxy refuses with a code", errs: []error{refused}, wantRejected: true, wantSends: 1},
+		{name: "invalid manifest", errs: []error{fmt.Errorf("send: %w", toolsync.ErrInvalidManifest)}, wantRejected: true, wantSends: 1},
+		{name: "missing token", errs: []error{&runtimesocket.Error{Class: evaluator.ReasonMissingToken}}, wantRejected: true, wantSends: 1},
+		{name: "manifest that does not encode is never sent", badSpec: true, wantRejected: true, wantSends: 0},
+		{name: "proxy error without a code is retried", errs: []error{noCode}, wantSends: 2},
+		{name: "unreachable kei-proxy is retried", errs: []error{unavailable, unavailable}, wantSends: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tool := newSpecTool("info_lookup")
+			if tt.badSpec {
+				// A connector route without a plan is invalid in manifest v4.
+				tool.spec.Route = &toolspec.Route{ConnectorBinding: &toolspec.ConnectorBinding{AgentID: "a", ConnectorID: "c"}}
+			}
+			reg := &fakeRegistrar{errs: tt.errs}
+			agent, err := New(Config{
+				Backend: &scriptedBackend{}, KeiClient: allowClient(),
+				Tools:                  []tools.Tool{tool},
+				ToolRegistrar:          reg,
+				ToolRegisterMinBackoff: time.Millisecond,
+				ToolRegisterMaxBackoff: time.Millisecond,
+			})
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			err = agent.RegisterTools(context.Background())
+			if got := errors.Is(err, ErrToolsRejected); got != tt.wantRejected {
+				t.Fatalf("RegisterTools() error = %v, rejected %v, want %v", err, got, tt.wantRejected)
+			}
+			if len(reg.sent) != tt.wantSends {
+				t.Fatalf("registrar sends = %d, want %d", len(reg.sent), tt.wantSends)
+			}
+		})
 	}
 }

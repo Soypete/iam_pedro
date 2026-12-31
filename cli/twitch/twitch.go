@@ -91,9 +91,18 @@ func main() {
 		os.Exit(1)
 	}
 	// Register the template tools with kei-proxy in the background; Pedro
-	// chats meanwhile and Kei denies the tools until it succeeds.
+	// chats meanwhile and Kei denies the tools until it succeeds. The
+	// retries stop on shutdown (os.Interrupt, the signal Shutdown waits
+	// for; SIGTERM keeps its default and ends the process).
+	registerCtx, stopRegister := signal.NotifyContext(ctx, os.Interrupt)
+	defer stopRegister()
 	go func() {
-		if err := twitchllm.RegisterTools(ctx); err != nil {
+		err := twitchllm.RegisterTools(registerCtx)
+		switch {
+		case err == nil:
+		case registerCtx.Err() != nil:
+			logger.Info("stopped registering pedro's chat tools: shutting down", "error", err.Error())
+		default:
 			logger.Error("pedro's chat tools are not registered with kei-proxy; Kei will deny them", "error", err.Error())
 		}
 	}()

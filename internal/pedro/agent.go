@@ -497,10 +497,20 @@ func registrationFromSpec(spec toolspec.ToolSpec) tools.KeiToolRegistration {
 	return reg
 }
 
-// RegisterTools sends the SpecTool manifest to kei-proxy, retrying with
-// exponential backoff until kei-proxy accepts it or ctx is done. Call it
-// once after New with the process context; Chat works while it retries,
-// and Kei denies the spec tools until it succeeds. It never sends an empty
+// ErrToolsRejected wraps a tool manifest registration error that retrying
+// cannot fix: a manifest that does not encode, or kei-proxy refusing it.
+var ErrToolsRejected = errors.New("pedro: kei-proxy rejected the tool manifest")
+
+// RegisterTools sends the SpecTool manifest to kei-proxy, retrying
+// transient failures (kei-proxy unreachable or timing out) with
+// exponential backoff until kei-proxy accepts it or ctx is done. A
+// permanent error (see ErrToolsRejected) is returned at once, not retried.
+// Call it once after New with a context that is cancelled on shutdown;
+// Chat works while it retries, and Kei denies the spec tools until it
+// succeeds.
+//
+// It registers once: after a kei-proxy restart the manifest is not sent
+// again (periodic re-sync is a follow-up). It never sends an empty
 // manifest (a replace-mode sync would unregister every tool): with no
 // spec tools it returns nil at once. With spec tools but no kei-proxy
 // runtime socket it returns ErrNoToolRegistrar without logging it: the
@@ -514,6 +524,10 @@ func (a *Agent) RegisterTools(ctx context.Context) error {
 		metrics.ToolRegistrationFailCount.Add(1)
 		return ErrNoToolRegistrar
 	}
+	if _, err := toolspec.MarshalManifestV4(a.specs, toolspec.SyncModeReplace); err != nil {
+		metrics.ToolRegistrationFailCount.Add(1)
+		return fmt.Errorf("%w: %w", ErrToolsRejected, err)
+	}
 	delay := a.minBackoff
 	for attempt := 1; ; attempt++ {
 		err := a.sendManifest(ctx)
@@ -523,6 +537,9 @@ func (a *Agent) RegisterTools(ctx context.Context) error {
 			return nil
 		}
 		metrics.ToolRegistrationFailCount.Add(1)
+		if permanentRegisterError(err) {
+			return fmt.Errorf("%w: %w", ErrToolsRejected, err)
+		}
 		a.logger.Warn("pedro: tool manifest registration failed; Kei denies these tools until it succeeds",
 			"tools", len(a.specs), "attempt", attempt, "retry_in", delay.String(), "error", err.Error())
 		timer := time.NewTimer(delay)
@@ -534,6 +551,32 @@ func (a *Agent) RegisterTools(ctx context.Context) error {
 		}
 		delay = min(delay*2, a.maxBackoff)
 	}
+}
+
+// permanentRegisterError reports whether retrying err cannot help: the
+// manifest or the client configuration is invalid, kei-proxy did not
+// acknowledge a v4 manifest, the runtime token is missing, or kei-proxy
+// refused the manifest with an error code. A proxy error without a daemon
+// code, an unreachable socket or a timeout is transient.
+func permanentRegisterError(err error) bool {
+	for _, perm := range []error{
+		toolsync.ErrInvalidManifest, toolsync.ErrEmptyManifest, toolsync.ErrNotAcknowledged, toolsync.ErrInvalidConfig,
+		runtimesocket.ErrInvalidSession, runtimesocket.ErrInvalidIdentity, runtimesocket.ErrUnsupportedPlatform,
+	} {
+		if errors.Is(err, perm) {
+			return true
+		}
+	}
+	var se *runtimesocket.Error
+	if errors.As(err, &se) {
+		switch se.Class {
+		case evaluator.ReasonMissingToken:
+			return true
+		case evaluator.ReasonProxyError:
+			return se.Code != ""
+		}
+	}
+	return false
 }
 
 // sendManifest makes one registration attempt, bounded by registerTimeout.
