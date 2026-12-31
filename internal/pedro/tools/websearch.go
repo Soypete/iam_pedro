@@ -4,8 +4,8 @@ import (
 	"github.com/Soypete/twitch-llm-bot/internal/pedro"
 )
 
-// WebSearchName is the web search template's name. It stays the name #132
-// chose, shared by the model and Kei.
+// WebSearchName is the web search template's name, shared by the model and
+// Kei.
 const WebSearchName = pedro.WebSearchToolName
 
 // NewWebSearch binds the web_search template to Pedro's existing web

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -61,4 +62,44 @@ func TestWebSearch_nameFromTemplate(t *testing.T) {
 	if tool.Name() != "web_search" || tool.ToolSpec().Service != "web" {
 		t.Errorf("name = %q, service = %q", tool.Name(), tool.ToolSpec().Service)
 	}
+}
+
+// TestWebSearch_handlerMatchesTemplate keeps pedro.WebSearchTool's own
+// definition equal to configs/tools/web_search.json, so the two contracts
+// cannot drift while the handler still carries one.
+func TestWebSearch_handlerMatchesTemplate(t *testing.T) {
+	spec, ok := repoCatalog(t).Spec(WebSearchName)
+	if !ok {
+		t.Fatalf("no %s template", WebSearchName)
+	}
+	handler := pedro.NewWebSearchTool(&fakeSearcher{})
+	if handler.Name() != spec.Name {
+		t.Errorf("Name = %q, template %q", handler.Name(), spec.Name)
+	}
+	if handler.Description() != spec.Description {
+		t.Errorf("Description = %q, template %q", handler.Description(), spec.Description)
+	}
+	if got, want := normJSON(t, handler.InputSchema()), normJSON(t, spec.Parameters); !reflect.DeepEqual(got, want) {
+		t.Errorf("InputSchema = %v, template %v", got, want)
+	}
+	scope := handler.KeiScope()
+	if scope.Service != spec.Service || scope.Source != spec.Source || scope.OperationClass != spec.OperationClass {
+		t.Errorf("KeiScope = %+v, template service %q source %q operation class %q", scope, spec.Service, spec.Source, spec.OperationClass)
+	}
+	if len(scope.RequiredCapabilities) != 0 || len(scope.ResourceTypes) != 0 {
+		t.Errorf("KeiScope has capabilities or resource types the template does not: %+v", scope)
+	}
+}
+
+func normJSON(t *testing.T, v any) any {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out any
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
