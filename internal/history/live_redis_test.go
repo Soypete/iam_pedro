@@ -994,6 +994,12 @@ func TestRedisLiveStore_RejectsInvalidChannel(t *testing.T) {
 		if err := store.RemoveMessages(ctx, ch, "s1", []string{"m1"}); err == nil {
 			t.Errorf("RemoveMessages: expected an error for channel %q", ch)
 		}
+		if _, err := store.StreamMessages(ctx, ch, "s1"); !errors.Is(err, ErrInvalidChannel) {
+			t.Errorf("expected ErrInvalidChannel for channel %q, got %v", ch, err)
+		}
+		if err := store.Add(ctx, m); !errors.Is(err, ErrInvalidChannel) {
+			t.Errorf("Add: expected ErrInvalidChannel for channel %q, got %v", ch, err)
+		}
 	}
 	if len(f.scanCalls) != 0 {
 		t.Errorf("an invalid channel must be rejected before any SCAN, got %d calls", len(f.scanCalls))

@@ -5,6 +5,7 @@
 package history
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -72,11 +73,19 @@ func validKeySegment(what, value string) error {
 	return nil
 }
 
-// validChannel checks a channel name with validKeySegment. Every live-store
-// entry point that takes a channel checks it, so a channel's keys never overlap
-// another's.
+// ErrInvalidChannel is returned (wrapped; match it with errors.Is) by every
+// live-store entry point given a channel that is empty or contains ':' or a
+// Redis glob character.
+var ErrInvalidChannel = errors.New("invalid channel")
+
+// validChannel checks a channel name with validKeySegment and wraps a failure
+// in ErrInvalidChannel. Every live-store entry point that takes a channel
+// checks it, so a channel's keys never overlap another's.
 func validChannel(channel string) error {
-	return validKeySegment("channel", channel)
+	if err := validKeySegment("channel", channel); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidChannel, err)
+	}
+	return nil
 }
 
 // validateMessage checks that msg is well-formed for storage: it has an ID and
