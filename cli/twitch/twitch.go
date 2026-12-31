@@ -78,7 +78,7 @@ func main() {
 	if embeddingsModel == "" {
 		embeddingsModel = "nomic-embed-text"
 	}
-	chatTools, closeTools, err := setupChatTools(ctx, db, toolsDir, infoDir, githubAllowlistFile, embeddingsModel, logger)
+	chatTools, closeTools, err := setupChatTools(ctx, db, toolsDir, infoDir, githubAllowlistFile, embeddingsPath, embeddingsModel, logger)
 	if err != nil {
 		logger.Error("failed to set up pedro's chat tools", "error", err.Error())
 		os.Exit(1)
@@ -208,12 +208,30 @@ func main() {
 	Shutdown(ctx, wg, irc, stop, logger)
 }
 
+// historyEmbeddingsURL is the OpenAI-compatible base history_search embeds
+// with: HISTORY_EMBEDDINGS_URL, else EMBEDDINGS_PATH (the embeddings
+// server FAQ uses), with "/v1" appended when missing, as the LLM setup
+// does. Empty means history_search is off.
+func historyEmbeddingsURL(historyURL, embeddingsPath string) string {
+	u := strings.TrimSpace(historyURL)
+	if u == "" {
+		u = strings.TrimSpace(embeddingsPath)
+	}
+	u = strings.TrimRight(u, "/")
+	if u == "" {
+		return ""
+	}
+	if !strings.HasSuffix(u, "/v1") {
+		u += "/v1"
+	}
+	return u
+}
+
 // setupChatTools builds Pedro's template tools. history_search is added
-// only when HISTORY_EMBEDDINGS_URL (an OpenAI-compatible base such as
-// pedro-embeddings' http://host:8081/v1) is set; it reads the archive in
-// POSTGRES_URL and, when REDIS_URL is set and reachable, the live store.
-// The returned func closes the Redis connection.
-func setupChatTools(ctx context.Context, db *database.Postgres, toolsDir, infoDir, githubAllowlistFile, embeddingsModel string, logger *logging.Logger) ([]agenttools.Tool, func(), error) {
+// only when historyEmbeddingsURL finds an embeddings server; it reads the
+// archive in POSTGRES_URL and, when REDIS_URL is set and reachable, the
+// live store. The returned func closes the Redis connection.
+func setupChatTools(ctx context.Context, db *database.Postgres, toolsDir, infoDir, githubAllowlistFile, embeddingsPath, embeddingsModel string, logger *logging.Logger) ([]agenttools.Tool, func(), error) {
 	closeFn := func() {}
 	cfg := pedrotools.ChatConfig{
 		TemplatesDir:        toolsDir,
@@ -221,8 +239,8 @@ func setupChatTools(ctx context.Context, db *database.Postgres, toolsDir, infoDi
 		GitHubAllowlistFile: githubAllowlistFile,
 		Searcher:            pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()),
 	}
-	if embeddingsURL := os.Getenv("HISTORY_EMBEDDINGS_URL"); embeddingsURL == "" {
-		logger.Info("history_search disabled: HISTORY_EMBEDDINGS_URL is not set")
+	if embeddingsURL := historyEmbeddingsURL(os.Getenv("HISTORY_EMBEDDINGS_URL"), embeddingsPath); embeddingsURL == "" {
+		logger.Info("history_search disabled: neither HISTORY_EMBEDDINGS_URL nor EMBEDDINGS_PATH is set")
 	} else {
 		hc := &pedrotools.HistorySearchConfig{
 			Embedder: history.NewOpenAIEmbedder(embeddingsURL, "", embeddingsModel, 10*time.Second),
