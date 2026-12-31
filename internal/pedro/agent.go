@@ -352,10 +352,6 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 		MaxIterations: maxIterations,
 	})
 
-	if len(specs) > 0 && registrar == nil {
-		cfg.Logger.Error("pedro: spec tools exist but there is no kei-proxy runtime socket to register them with; Kei will deny them", "tools", len(specs))
-	}
-
 	return &Agent{
 		exec:            exec,
 		reasoning:       reasoning.New(reasoningOpts),
@@ -507,7 +503,8 @@ func registrationFromSpec(spec toolspec.ToolSpec) tools.KeiToolRegistration {
 // and Kei denies the spec tools until it succeeds. It never sends an empty
 // manifest (a replace-mode sync would unregister every tool): with no
 // spec tools it returns nil at once. With spec tools but no kei-proxy
-// runtime socket it returns ErrNoToolRegistrar. Every attempt is counted
+// runtime socket it returns ErrNoToolRegistrar without logging it: the
+// caller logs the returned error once. Every attempt is counted
 // in metrics.ToolRegistrationSuccessCount or ToolRegistrationFailCount.
 func (a *Agent) RegisterTools(ctx context.Context) error {
 	if len(a.specs) == 0 {
@@ -515,7 +512,6 @@ func (a *Agent) RegisterTools(ctx context.Context) error {
 	}
 	if a.registrar == nil {
 		metrics.ToolRegistrationFailCount.Add(1)
-		a.logger.Error("pedro: tool manifest not registered; Kei will deny these tools", "tools", len(a.specs), "error", ErrNoToolRegistrar.Error())
 		return ErrNoToolRegistrar
 	}
 	delay := a.minBackoff
