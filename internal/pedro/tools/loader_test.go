@@ -62,6 +62,7 @@ func template(name, permission, connector string) calltemplate.Template {
 		Schema:      "kei.tool-definition/v1",
 		Name:        name,
 		Description: "test",
+		Service:     "a",
 		Permission:  permission,
 		Parameters:  json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 	}
@@ -77,12 +78,19 @@ func TestNewCatalog_rejects(t *testing.T) {
 		tpls    []calltemplate.Template
 		wantErr string
 	}{
-		{name: "write permission", tpls: []calltemplate.Template{template("a_tool", "a.write", InProcessConnectorID)}, wantErr: "read-only"},
-		{name: "no binding", tpls: []calltemplate.Template{template("a_tool", "a.read", "")}, wantErr: "connector_id"},
-		{name: "other connector", tpls: []calltemplate.Template{template("a_tool", "a.read", "github")}, wantErr: "connector_id"},
-		{name: "duplicate", tpls: []calltemplate.Template{template("a_tool", "a.read", InProcessConnectorID), template("a_tool", "a.read", InProcessConnectorID)}, wantErr: "duplicate"},
+		{name: "write permission", tpls: []calltemplate.Template{template("a_tool", "a.tool.write", InProcessConnectorID)}, wantErr: "read-only"},
+		{name: "two-part permission", tpls: []calltemplate.Template{template("a_tool", "a.read", InProcessConnectorID)}, wantErr: "permission"},
+		{name: "another service's permission", tpls: []calltemplate.Template{template("a_tool", "github.repo.read", InProcessConnectorID)}, wantErr: "permission"},
+		{name: "no service", tpls: func() []calltemplate.Template {
+			tpl := template("a_tool", "a.tool.read", InProcessConnectorID)
+			tpl.Service = ""
+			return []calltemplate.Template{tpl}
+		}(), wantErr: "permission"},
+		{name: "no binding", tpls: []calltemplate.Template{template("a_tool", "a.tool.read", "")}, wantErr: "connector_id"},
+		{name: "other connector", tpls: []calltemplate.Template{template("a_tool", "a.tool.read", "github")}, wantErr: "connector_id"},
+		{name: "duplicate", tpls: []calltemplate.Template{template("a_tool", "a.tool.read", InProcessConnectorID), template("a_tool", "a.tool.read", InProcessConnectorID)}, wantErr: "duplicate"},
 		{name: "transport", tpls: func() []calltemplate.Template {
-			tpl := template("a_tool", "a.read", InProcessConnectorID)
+			tpl := template("a_tool", "a.tool.read", InProcessConnectorID)
 			tpl.Binding.Transport = &calltemplate.Transport{Method: "GET", URLTemplate: "https://example.com"}
 			return []calltemplate.Template{tpl}
 		}(), wantErr: "transport"},

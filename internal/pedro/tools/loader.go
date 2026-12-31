@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -92,7 +93,10 @@ func LoadCatalog(dir string) (*Catalog, error) {
 // A template's permission (for example "github.repo.read") does not reach
 // Kei: today it only sets the spec's operation class, from its ".read"
 // suffix. Kei authorizes on service, source, operation class and route.
-// TODO(owner): confirm that is how Kei should bind in-process tools (see
+// Until the owner decides how Kei binds in-process tools, the permission
+// must still be "<service>.<noun>.read" with <service> the template's own
+// service, so a template cannot claim another service's permission.
+// TODO(owner): confirm how Kei should bind in-process tools (see
 // InProcessConnectorID).
 func NewCatalog(templates []calltemplate.Template) (*Catalog, error) {
 	for _, t := range templates {
@@ -101,6 +105,9 @@ func NewCatalog(templates []calltemplate.Template) (*Catalog, error) {
 		}
 		if t.Binding.Transport != nil {
 			return nil, fmt.Errorf("tools: template %q is in-process and must not declare a transport", t.Name)
+		}
+		if err := checkPermission(t); err != nil {
+			return nil, err
 		}
 	}
 	specs, err := calltemplate.ToToolSpecs(templates, InProcessAgentID)
@@ -124,6 +131,19 @@ func NewCatalog(templates []calltemplate.Template) (*Catalog, error) {
 		c.specs[s.Name] = s
 	}
 	return c, nil
+}
+
+// readPermission is "<service>.<noun>.read".
+var readPermission = regexp.MustCompile(`^([a-z0-9_]+)\.[a-z0-9_]+\.read$`)
+
+// checkPermission requires t.Permission to be "<service>.<noun>.read" for
+// t's own service. It maps nothing to a Kei capability.
+func checkPermission(t calltemplate.Template) error {
+	m := readPermission.FindStringSubmatch(t.Permission)
+	if m == nil || t.Service == "" || m[1] != t.Service {
+		return fmt.Errorf("tools: template %q permission %q must be %q.<noun>.read (Pedro's chat tools are read-only)", t.Name, t.Permission, t.Service)
+	}
+	return nil
 }
 
 // Names lists the template names in the catalog, sorted.
