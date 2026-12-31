@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -60,7 +61,9 @@ func LoadGitHubAllowlist(path string) (*GitHubAllowlist, error) {
 	var file struct {
 		Repos []string `yaml:"repos"`
 	}
-	if err := yaml.Unmarshal(data, &file); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("github allowlist: %s: %w", path, err)
 	}
 	return NewGitHubAllowlist(file.Repos...)

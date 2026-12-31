@@ -34,6 +34,8 @@ func TestLoadGitHubAllowlist(t *testing.T) {
 		{name: "bad entry", body: "repos:\n  - not-a-repo\n", wantErr: true},
 		{name: "dot dot", body: "repos:\n  - a/..\n", wantErr: true},
 		{name: "bad yaml", body: "repos: [", wantErr: true},
+		{name: "typo key", body: "repo:\n  - Soypete/iam_pedro\n", wantErr: true},
+		{name: "empty file", body: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
