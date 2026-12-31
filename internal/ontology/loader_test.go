@@ -1,6 +1,7 @@
 package ontology
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -94,6 +95,64 @@ func TestLoader_GetClassByLabel(t *testing.T) {
 	notFound := loader.GetClassByLabel("NonExistent")
 	if notFound != nil {
 		t.Error("expected nil for non-existent class")
+	}
+}
+
+func TestLoader_GetClassByLabelAltLabel(t *testing.T) {
+	loader := NewLoader()
+	if err := loader.LoadTwitchTopics(); err != nil {
+		t.Fatalf("failed to load TTL: %v", err)
+	}
+
+	// "Golang" is an alt label of the Go class, not its prefLabel.
+	byAlt := loader.GetClassByLabel("Golang")
+	if byAlt == nil {
+		t.Fatal("expected GetClassByLabel to resolve alt label Golang")
+	}
+	if byAlt.URI != "sw:Go" {
+		t.Errorf("expected Golang to map to sw:Go, got %q", byAlt.URI)
+	}
+
+	byPref := loader.GetClassByLabel("Go")
+	if byPref == nil {
+		t.Fatal("expected to find Go class by prefLabel")
+	}
+	if byPref.URI != byAlt.URI {
+		t.Errorf("expected prefLabel and altLabel to resolve to the same class, got %q and %q", byPref.URI, byAlt.URI)
+	}
+}
+
+func TestLoader_GetClassesStableOrder(t *testing.T) {
+	loader := NewLoader()
+	if err := loader.LoadTwitchTopics(); err != nil {
+		t.Fatalf("failed to load TTL: %v", err)
+	}
+
+	classes := loader.GetClasses()
+	if len(classes) == 0 {
+		t.Fatal("expected classes")
+	}
+	for i := 1; i < len(classes); i++ {
+		if classes[i-1].URI > classes[i].URI {
+			t.Errorf("classes not sorted by URI at index %d: %q > %q", i, classes[i-1].URI, classes[i].URI)
+		}
+	}
+}
+
+func TestLoader_GetSearchTermsStableOrder(t *testing.T) {
+	loader := NewLoader()
+	if err := loader.LoadTwitchTopics(); err != nil {
+		t.Fatalf("failed to load TTL: %v", err)
+	}
+
+	terms := loader.GetSearchTerms()
+	if len(terms) == 0 {
+		t.Fatal("expected search terms")
+	}
+	for i := 1; i < len(terms); i++ {
+		if terms[i-1] > terms[i] {
+			t.Errorf("terms not sorted at index %d: %q > %q", i, terms[i-1], terms[i])
+		}
 	}
 }
 
@@ -240,5 +299,56 @@ func TestLoader_SubClassOfAngleBracketIRI(t *testing.T) {
 	}
 	if child.SubClassOf != parent.URI {
 		t.Errorf("expected child SubClassOf %q, got %q", parent.URI, child.SubClassOf)
+	}
+}
+
+func TestParseConceptID(t *testing.T) {
+	valid := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"prefixed name", "sw:Go", "sw:Go"},
+		{"trims angle brackets", "<sw:Go>", "sw:Go"},
+		{"trims whitespace", "  sw:Go  ", "sw:Go"},
+		{"brackets and whitespace", " < pedro:Uncategorized > ", "pedro:Uncategorized"},
+	}
+	for _, tt := range valid {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseConceptID(tt.in)
+			if err != nil {
+				t.Fatalf("ParseConceptID(%q) unexpected error: %v", tt.in, err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("ParseConceptID(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+
+	invalid := []string{
+		"empty",
+		"only whitespace",
+		"no colon",
+		"colon first",
+		"colon last",
+		"two colons",
+		"only brackets",
+	}
+	for _, in := range invalid {
+		t.Run("invalid:"+in, func(t *testing.T) {
+			if _, err := ParseConceptID(in); !errors.Is(err, ErrInvalidConceptID) {
+				t.Errorf("ParseConceptID(%q) = err %v, want ErrInvalidConceptID", in, err)
+			}
+		})
+	}
+}
+
+func TestLoader_RejectsInvalidConceptURI(t *testing.T) {
+	ttl := "Go a skos:Concept ;\n" +
+		"    skos:prefLabel \"Go\" ;\n" +
+		"    .\n"
+	loader := NewLoader()
+	if err := loader.Load(strings.NewReader(ttl)); err == nil {
+		t.Fatal("expected error for a concept URI with no prefix:local form")
 	}
 }

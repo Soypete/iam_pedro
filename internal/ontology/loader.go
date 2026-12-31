@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -71,7 +72,11 @@ func (l *Loader) Load(r io.Reader) error {
 		if strings.Contains(line, "a skos:Concept") || strings.Contains(line, "a owl:Class") {
 			parts := strings.Fields(line)
 			if len(parts) >= 1 {
-				currentURI = strings.Trim(strings.TrimSuffix(parts[0], " a"), "<>")
+				id, err := ParseConceptID(parts[0])
+				if err != nil {
+					return fmt.Errorf("invalid concept URI %q: %w", parts[0], err)
+				}
+				currentURI = string(id)
 				currentClass = Class{URI: currentURI}
 			}
 			continue
@@ -148,16 +153,18 @@ func (l *Loader) extractURI(line string) string {
 	return ""
 }
 
-// GetClasses returns all loaded classes.
+// GetClasses returns all loaded classes in a stable order (sorted by URI).
 func (l *Loader) GetClasses() []Class {
 	classes := make([]Class, 0, len(l.classes))
 	for _, c := range l.classes {
 		classes = append(classes, c)
 	}
+	sort.Slice(classes, func(i, j int) bool { return classes[i].URI < classes[j].URI })
 	return classes
 }
 
-// GetSearchTerms returns the unique labels and alt labels of all classes.
+// GetSearchTerms returns the unique labels and alt labels of all classes in a
+// stable (sorted) order.
 func (l *Loader) GetSearchTerms() []string {
 	var terms []string
 	seen := make(map[string]bool)
@@ -175,6 +182,7 @@ func (l *Loader) GetSearchTerms() []string {
 		}
 	}
 
+	sort.Strings(terms)
 	return terms
 }
 
@@ -187,11 +195,20 @@ func ParseTTL(filepath string) ([]Class, error) {
 	return loader.GetClasses(), nil
 }
 
-// GetClassByLabel returns the class with the given prefLabel, or nil.
+// GetClassByLabel returns the class whose prefLabel or any alt label matches
+// label, or nil. Matching alt labels lets a hit on, e.g. "Golang" resolve to
+// the sw:Go class.
 func (l *Loader) GetClassByLabel(label string) *Class {
-	for _, c := range l.classes {
+	for _, c := range l.GetClasses() {
 		if c.Label == label {
-			return &c
+			cc := c
+			return &cc
+		}
+		for _, alt := range c.AltLabels {
+			if alt == label {
+				cc := c
+				return &cc
+			}
 		}
 	}
 	return nil
