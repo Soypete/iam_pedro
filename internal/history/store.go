@@ -58,6 +58,15 @@ type LiveStore interface {
 	// DeleteUser removes all live messages authored by user in this channel,
 	// matching the username case-insensitively (via NormalizeUser). It returns
 	// the number of messages removed.
+	//
+	// It is for rare moderation use, not a hot path: the Redis implementation
+	// scans every key in the database (see RedisLiveStore.DeleteUser for its
+	// cost and limits, such as vectors whose message hash was evicted first).
+	//
+	// On error it returns 0, but the work may be partly done: some of the
+	// user's messages may already be removed from the indexes while their
+	// hashes remain. Retrying DeleteUser completes it, because it finds the
+	// messages by their hashes, not by the indexes.
 	DeleteUser(ctx context.Context, channel, user string) (int, error)
 }
 
