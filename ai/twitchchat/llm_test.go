@@ -69,9 +69,8 @@ func newTestClient(t *testing.T, backend llm.Backend) *Client {
 		t.Fatalf("pedro.New() error = %v", err)
 	}
 	return &Client{
-		agent:     agent,
-		modelName: "test-model",
-		logger:    logging.Default(),
+		agent:  agent,
+		logger: logging.Default(),
 	}
 }
 
@@ -195,7 +194,7 @@ func TestSingleMessageResponse_iterationLimitApology(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pedro.New() error = %v", err)
 	}
-	client := &Client{agent: agent, modelName: "test-model", logger: logging.Default()}
+	client := &Client{agent: agent, logger: logging.Default()}
 
 	got, err := client.SingleMessageResponse(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
 	if err != nil {

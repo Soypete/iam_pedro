@@ -28,6 +28,16 @@ The twitch ID needs to be available in plain text as it is used in the redirect 
 ```
 
 
+## Model
+
+Chat uses the model and endpoint of the agent's Kei model profile when
+`KEI_RUNTIME_SOCKET_PATH` and `KEI_RUNTIME_TOKEN` are set. `-model` (or
+`MODEL`) and `LLAMA_CPP_PATH` are the fallback when the profile cannot be
+used, so keep them set. `-modelRefreshInterval` (default `5m`) sets how often
+the profile is re-read. Profiles that need a credential are not supported:
+Pedro sends no API key. FAQ and moderation still use `MODEL` and
+`LLAMA_CPP_PATH`.
+
 ## Chat tools
 
 Pedro's chat tools are JSON call templates in `configs/tools/`, loaded at
