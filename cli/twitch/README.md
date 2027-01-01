@@ -27,3 +27,28 @@ The twitch ID needs to be available in plain text as it is used in the redirect 
 ```
 ```
 
+
+## Chat tools
+
+Pedro's chat tools are JSON call templates in `configs/tools/`, loaded at
+startup and registered with kei-proxy. Every call is authorized by Kei; if
+kei-proxy is unreachable the tools are denied and Pedro still chats. All
+tools are read-only.
+
+| Tool | Reads | Configure |
+|---|---|---|
+| `web_search` | DuckDuckGo | always on |
+| `info_lookup` | `configs/info/*.yaml` | `-infoDir` |
+| `github_read` | public repos on the allowlist (unauthenticated API) | `-githubAllowlistFile`; ships empty, which denies every repo and leaves `github_read` out |
+| `history_search` | this channel's live chat (Redis), then archived summaries (Postgres) | on when an embeddings server is configured (see below); `REDIS_URL` adds the live store; `EMBEDDINGS_MODEL` picks the model |
+
+`history_search` embeds the query with the OpenAI-compatible server at
+`HISTORY_EMBEDDINGS_URL`. When that is unset it uses `EMBEDDINGS_PATH`, the
+same embeddings server (pedro-embeddings, e.g. `http://host:8081`) the FAQ
+service uses, so one variable normally configures both. `/v1` is appended
+when missing, as for `LLAMA_CPP_PATH`. With neither set, `history_search` is
+off. Set `HISTORY_EMBEDDINGS_URL` only to point history at a different
+embeddings server than FAQ.
+
+`-toolsDir` points at the templates (default `configs/tools`). The image
+copies `configs/tools` and `configs/info` to `/app/configs/`.

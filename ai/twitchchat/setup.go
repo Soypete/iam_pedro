@@ -2,16 +2,15 @@
 package twitchchat
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
 
 	"github.com/Soypete/twitch-llm-bot/ai"
-	"github.com/Soypete/twitch-llm-bot/duckduckgo"
 	"github.com/Soypete/twitch-llm-bot/internal/pedro"
 	"github.com/Soypete/twitch-llm-bot/logging"
 	"github.com/haikeilabs/agentware/go/llm"
-	"github.com/haikeilabs/agentware/go/tools"
 )
 
 // Client is a client for interacting with Pedro's agent and the database.
@@ -25,13 +24,16 @@ type Client struct {
 	streamAddendum string
 }
 
-// Setup creates a new twitch chat bot.
-func Setup(llmPath string, modelName string, logger *logging.Logger) (*Client, error) {
-	return SetupWithStreamConfig(llmPath, modelName, "", logger)
+// Setup creates a new twitch chat bot. See SetupWithStreamConfig for opts.
+func Setup(llmPath string, modelName string, logger *logging.Logger, opts ...pedro.Option) (*Client, error) {
+	return SetupWithStreamConfig(llmPath, modelName, "", logger, opts...)
 }
 
-// SetupWithStreamConfig creates a new twitch chat bot with optional stream context configuration.
-func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath string, logger *logging.Logger) (*Client, error) {
+// SetupWithStreamConfig creates a new twitch chat bot with optional stream
+// context configuration. The caller owns the tool set: pass it with
+// pedro.WithTools (cli/twitch passes the template tools from
+// configs/tools). Without WithTools the agent runs with no tools.
+func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath string, logger *logging.Logger, opts ...pedro.Option) (*Client, error) {
 	if logger == nil {
 		logger = logging.Default()
 	}
@@ -54,13 +56,12 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 	agent, err := pedro.New(pedro.Config{
 		ModelEndpoint: llmPath,
 		ModelName:     modelName,
-		Tools:         []tools.Tool{pedro.NewWebSearchTool(pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()))},
 		Source:        "twitch",
 		// Twitch chat answers must stay fast: one tool round (a web
 		// search) plus the final reply, then stop.
 		MaxIterations: 2,
 		Logger:        logger.Logger,
-	})
+	}, opts...)
 	if err != nil {
 		logger.Error("failed to create pedro agent", "error", err.Error())
 		return nil, fmt.Errorf("failed to create pedro agent: %w", err)
@@ -89,13 +90,20 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 	return client, nil
 }
 
+// RegisterTools registers the agent's template tools with kei-proxy,
+// retrying with backoff until it succeeds or ctx is done (see
+// pedro.Agent.RegisterTools). Kei denies those tools until it succeeds.
+func (c *Client) RegisterTools(ctx context.Context) error {
+	return c.agent.RegisterTools(ctx)
+}
+
 // SetupWithMeetupMode is deprecated - use SetupWithStreamConfig instead
 // Kept for backward compatibility
-func SetupWithMeetupMode(llmPath string, modelName string, meetupSlug string, logger *logging.Logger) (*Client, error) {
+func SetupWithMeetupMode(llmPath string, modelName string, meetupSlug string, logger *logging.Logger, opts ...pedro.Option) (*Client, error) {
 	if meetupSlug == "" {
-		return SetupWithStreamConfig(llmPath, modelName, "", logger)
+		return SetupWithStreamConfig(llmPath, modelName, "", logger, opts...)
 	}
 	// Convert slug to path for backward compatibility
 	configPath := fmt.Sprintf("configs/streams/%s.yaml", meetupSlug)
-	return SetupWithStreamConfig(llmPath, modelName, configPath, logger)
+	return SetupWithStreamConfig(llmPath, modelName, configPath, logger, opts...)
 }

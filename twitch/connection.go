@@ -20,7 +20,12 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const peteTwitchChannel = "soypetetech"
+// Channel is the Twitch channel Pedro joins and serves. cli/twitch passes
+// the same value to the agent (pedro.WithChannel), so channel-scoped tools
+// such as history_search search the channel Pedro actually joined.
+const Channel = "soypetetech"
+
+const peteTwitchChannel = Channel
 
 // chatTurnQueueSize is how many chat turns may wait for the worker before
 // new ones are dropped.

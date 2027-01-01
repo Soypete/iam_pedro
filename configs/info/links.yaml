@@ -1,0 +1,31 @@
+# Links Pedro may share. Only facts already in this repo; each fact names
+# its source. A fact with a todo and no value is a gap for the owner: the
+# info_lookup tool never returns it, so Pedro says it does not know.
+topic: links
+description: SoyPeteTech's channels and community links
+facts:
+  - key: youtube
+    value: "https://youtube.com/@soypetetech"
+    source: configs/faq/entries.yaml
+  - key: twitter
+    value: "@soypete01 on Twitter/X"
+    source: configs/faq/entries.yaml
+  - key: github
+    value: "https://github.com/Soypete"
+    source: configs/faq/entries.yaml
+  - key: twitch
+    value: "https://twitch.tv/soypetetech"
+    source: configs/streams/live-coding-template.yaml
+  - key: website
+    value: "https://soypete.tech"
+    source: configs/faq/entries.yaml
+  - key: utah_go_meetup
+    value: "https://www.meetup.com/utah-go-user-group/"
+    source: configs/streams/golang-nov-2025.yaml
+  - key: forge_utah
+    # configs/faq/entries.yaml says forgeut.org; configs/streams/golang-nov-2025.yaml
+    # says https://forgeutah.org. Left out until the owner picks one.
+    todo: "owner: confirm the Forge Utah URL (forgeut.org or forgeutah.org)"
+  - key: discord
+    value: "No public Discord server right now; chat on Twitch, Twitter/X, or the Gophers Slack"
+    source: configs/faq/entries.yaml

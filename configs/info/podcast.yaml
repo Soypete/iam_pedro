@@ -1,0 +1,11 @@
+# The podcast. The repo has no podcast facts yet, so every entry is a gap
+# for the owner (plan P-0001 "What I need from you" item 5).
+topic: podcast
+description: SoyPeteTech's podcast
+facts:
+  - key: name
+    todo: "owner: podcast name"
+  - key: hosts
+    todo: "owner: podcast hosts"
+  - key: link
+    todo: "owner: where to listen"
