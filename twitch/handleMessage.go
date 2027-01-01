@@ -123,7 +123,7 @@ func (irc *IRC) runChatTurn(ctx context.Context, chat types.TwitchMessage) {
 		return
 	}
 
-	err = irc.db.InsertResponse(ctx, resp, irc.modelName)
+	err = irc.db.InsertResponse(ctx, resp, irc.modelName())
 	if err != nil {
 		irc.logger.Error("failed to insert response into types", "error", err.Error(), "messageID", resp.UUID)
 		// continue to send the response even if it fails to insert into the types

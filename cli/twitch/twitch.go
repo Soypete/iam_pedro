@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"os/signal"
 	"strings"
@@ -143,14 +144,18 @@ func main() {
 		)
 	}
 
+	moderationOn := modConfig != nil && modConfig.Enabled
+	if err := checkEnvModel(model, llmPath, moderationOn, faqConfig != ""); err != nil {
+		logger.Error("missing model configuration", "error", err.Error())
+		os.Exit(1)
+	}
+
 	var irc *twitchirc.IRC
-	// setup twitch IRC with optional moderation. The moderation monitor
-	// calls LLAMA_CPP_PATH with the model name given here, so it keeps the
-	// env model; without it the name is only stored with each response.
-	if modConfig != nil && modConfig.Enabled {
-		irc, err = twitchirc.SetupTwitchIRCWithModeration(wg, twitchllm, model, db, db, modConfig, logger)
+	// setup twitch IRC with optional moderation
+	if moderationOn {
+		irc, err = twitchirc.SetupTwitchIRCWithModeration(wg, twitchllm, twitchllm.ModelName, db, db, modConfig, model, logger)
 	} else {
-		irc, err = twitchirc.SetupTwitchIRC(wg, twitchllm, twitchllm.ModelName(), db, logger)
+		irc, err = twitchirc.SetupTwitchIRC(wg, twitchllm, twitchllm.ModelName, db, logger)
 	}
 	if err != nil {
 		logger.Error("failed to setup twitch IRC", "error", err.Error())
@@ -213,6 +218,23 @@ func main() {
 		}
 	}()
 	Shutdown(cancel, wg, irc, stop, logger)
+}
+
+// checkEnvModel fails when moderation or FAQ is on without MODEL and
+// LLAMA_CPP_PATH: both call that server directly and do not use the Kei
+// model profile.
+func checkEnvModel(model, llmPath string, moderation, faq bool) error {
+	var features []string
+	if moderation {
+		features = append(features, "moderation")
+	}
+	if faq {
+		features = append(features, "FAQ")
+	}
+	if len(features) == 0 || (strings.TrimSpace(model) != "" && strings.TrimSpace(llmPath) != "") {
+		return nil
+	}
+	return fmt.Errorf("MODEL (or -model) and LLAMA_CPP_PATH are both required with %s on: the Kei model profile covers chat only", strings.Join(features, " and "))
 }
 
 // historyEmbeddingsURL is the OpenAI-compatible base history_search embeds

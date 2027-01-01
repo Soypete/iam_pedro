@@ -35,8 +35,11 @@ Chat uses the model and endpoint of the agent's Kei model profile when
 `MODEL`) and `LLAMA_CPP_PATH` are the fallback when the profile cannot be
 used, so keep them set. `-modelRefreshInterval` (default `5m`) sets how often
 the profile is re-read. Profiles that need a credential are not supported:
-Pedro sends no API key. FAQ and moderation still use `MODEL` and
-`LLAMA_CPP_PATH`.
+Pedro sends no API key.
+
+FAQ and moderation do not use the profile. They need `MODEL` (or `-model`)
+and `LLAMA_CPP_PATH`; the bot exits at startup if either is missing while
+FAQ or moderation is on.
 
 ## Chat tools
 
