@@ -35,6 +35,9 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
+        # kei-proxy refuses state files that are group-writable: change ownership
+        # only when the volume root does not match, never on every mount.
+        fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: clef-moderator
           image: "{{ .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
