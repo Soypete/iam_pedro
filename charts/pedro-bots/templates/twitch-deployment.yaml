@@ -6,6 +6,13 @@
 {{- if and $kei.enabled (gt (int .Values.replicaCount) 1) }}
 {{- fail "twitchBot.kei.enabled needs replicaCount 1: two kei-proxy daemons cannot share one state directory" }}
 {{- end }}
+{{- if $kei.enabled }}
+{{- range concat (.Values.twitchBot.env | default list) (.Values.twitchBot.secretEnv | default list) }}
+{{- if hasPrefix "KEI_RUNTIME_" .name }}
+{{- fail (printf "twitchBot.env and twitchBot.secretEnv cannot set %s: with twitchBot.kei.enabled the chart sets every KEI_RUNTIME_ variable" .name) }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -57,18 +64,22 @@ spec:
         vault.hashicorp.com/agent-inject-containers: "twitch-bot"
         vault.hashicorp.com/role: "pedro-twitch"
         vault.hashicorp.com/agent-inject-secret-kei: "secret/data/apps/kei/pedro-twitch"
+        # The bot's user owns the token file, and only it can read it.
+        vault.hashicorp.com/agent-run-as-user: "10001"
+        vault.hashicorp.com/agent-run-as-group: "10001"
+        vault.hashicorp.com/agent-inject-perms-kei: "0400"
+        # Without the key the file is empty and the image's entrypoint exits.
         vault.hashicorp.com/agent-inject-template-kei: |
           {{`{{- with secret "secret/data/apps/kei/pedro-twitch" -}}`}}
-          {{`{{ .Data.data.kei_runtime_token }}`}}
+          {{`{{- with .Data.data.kei_runtime_token }}{{ . }}{{ end }}`}}
           {{`{{- end }}`}}
         {{- end }}
     spec:
       serviceAccountName: pedro-twitch
       {{- if $kei.enabled }}
+      # The image's entrypoint takes up to 20s to stop Pedro and then kei-proxy.
+      terminationGracePeriodSeconds: 30
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 10001
-        runAsGroup: 10001
         fsGroup: 10001
       {{- end }}
       hostAliases:
@@ -85,6 +96,12 @@ spec:
         - name: twitch-bot
           image: "{{ .Values.twitchBot.image.repository }}:{{ .Values.twitchBot.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if $kei.enabled }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+          {{- end }}
           ports:
             - name: http
               containerPort: 6060
@@ -227,7 +244,7 @@ spec:
             medium: Memory
         - name: kei-state
           persistentVolumeClaim:
-            claimName: pedro-twitch-kei-state
+            claimName: {{ include "pedro-bots.twitchKeiStateClaim" . }}
         {{- end }}
         {{- if .Values.twitchBot.volumes }}
         {{- range .Values.twitchBot.volumes }}

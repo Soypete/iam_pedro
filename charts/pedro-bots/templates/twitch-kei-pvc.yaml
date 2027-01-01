@@ -5,7 +5,7 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: pedro-twitch-kei-state
+  name: {{ include "pedro-bots.twitchKeiStateClaim" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "pedro-bots.labels" . | nindent 4 }}
@@ -14,8 +14,8 @@ metadata:
     helm.sh/resource-policy: keep
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: longhorn
+  storageClassName: {{ required "twitchBot.kei.persistence.storageClass is required" $kei.persistence.storageClass }}
   resources:
     requests:
-      storage: 1Gi
+      storage: {{ required "twitchBot.kei.persistence.size is required" $kei.persistence.size }}
 {{- end }}

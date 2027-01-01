@@ -55,3 +55,10 @@ secrets.existingSecret is set, otherwise the one this chart renders.
 {{- define "pedro-bots.secretName" -}}
 {{- .Values.secrets.existingSecret | default (printf "%s-secrets" (include "pedro-bots.fullname" .)) -}}
 {{- end }}
+
+{{/*
+Name of the PersistentVolumeClaim for the Twitch bot's kei-proxy state.
+*/}}
+{{- define "pedro-bots.twitchKeiStateClaim" -}}
+pedro-twitch-kei-state
+{{- end }}
