@@ -78,7 +78,7 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 		}
 		// Paused is a state, not a failure: no apology and no count.
 		if errors.Is(err, pedro.ErrChatPaused) {
-			return types.TwitchMessage{}, fmt.Errorf("%w: %w", ai.ErrChatPaused, err)
+			return types.TwitchMessage{}, fmt.Errorf("%w: no active kei model profile", ai.ErrChatPaused)
 		}
 		// A backend outage is an infrastructure failure (log at Error,
 		// count it as a failed generation), but the viewer still gets an

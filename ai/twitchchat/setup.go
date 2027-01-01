@@ -96,7 +96,8 @@ func (c *Client) WatchModel(ctx context.Context, interval time.Duration) {
 	c.agent.WatchModel(ctx, interval)
 }
 
-// ModelName is the model the next chat turn will use.
+// ModelName is the model the next chat turn will use, or the last one used
+// while chat is paused (see pedro.Agent.ModelName).
 func (c *Client) ModelName() string {
 	return c.agent.ModelName()
 }

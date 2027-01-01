@@ -24,7 +24,7 @@ import (
 // TestSingleMessageResponse_paused starts on an active profile that Kei then
 // unassigns: the client reports ai.ErrChatPaused and counts no failure.
 func TestSingleMessageResponse_paused(t *testing.T) {
-	dir, err := os.MkdirTemp(".", "kei-") // t.TempDir() is too long for a socket path on macOS
+	dir, err := os.MkdirTemp("", "kei-") // t.TempDir() is too long for a socket path on macOS
 	if err != nil {
 		t.Fatalf("mkdir temp: %v", err)
 	}
@@ -67,6 +67,9 @@ func TestSingleMessageResponse_paused(t *testing.T) {
 	got, err := client.SingleMessageResponse(ctx, types.TwitchMessage{Username: "viewer", Text: "hi"}, uuid.New())
 	if !errors.Is(err, ai.ErrChatPaused) || got.Text != "" {
 		t.Fatalf("SingleMessageResponse() = %q, %v, want no text and ai.ErrChatPaused", got.Text, err)
+	}
+	if want := "chat is paused: no active kei model profile"; err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
 	}
 	if metrics.FailedLLMGenCount.Value() != failed || metrics.TwitchChatTurnApologyCount.Value() != apologies {
 		t.Error("a paused turn was counted as a failure or an apology")
