@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"os/signal"
 	"strings"
@@ -34,8 +35,9 @@ func main() {
 	var toolsDir string
 	var infoDir string
 	var githubAllowlistFile string
+	var modelRefreshInterval time.Duration
 
-	flag.StringVar(&model, "model", os.Getenv("MODEL"), "The model to use for the LLM")
+	flag.StringVar(&model, "model", os.Getenv("MODEL"), "Model for moderation and FAQ, served at LLAMA_CPP_PATH. Chat uses the Kei model profile only")
 	flag.StringVar(&logLevel, "errorLevel", "info", "Log level (debug, info, warn, error)")
 	flag.StringVar(&streamConfig, "streamConfig", "", "Path to stream context config file (e.g., 'configs/streams/golang-nov-2025.yaml')")
 	flag.StringVar(&modConfigPath, "modConfig", "", "Path to moderation config file (e.g., 'configs/moderation.yaml')")
@@ -45,6 +47,7 @@ func main() {
 	flag.StringVar(&toolsDir, "toolsDir", "configs/tools", "Directory of Pedro's tool call templates (*.json)")
 	flag.StringVar(&infoDir, "infoDir", "configs/info", "Directory of info_lookup facts (*.yaml)")
 	flag.StringVar(&githubAllowlistFile, "githubAllowlistFile", "configs/tools/github-allowlist.yaml", "File listing the public GitHub repos github_read may read. An empty path, or a file with no repos, denies every repo and github_read is not offered")
+	flag.DurationVar(&modelRefreshInterval, "modelRefreshInterval", pedro.DefaultModelRefreshInterval, "How often to re-read the Kei model profile")
 	flag.Parse()
 
 	// Initialize logger
@@ -87,7 +90,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer closeTools()
-	twitchllm, err := twitchchat.SetupWithStreamConfig(llmPath, model, streamConfig, logger,
+	twitchllm, err := twitchchat.SetupWithStreamConfig(streamConfig, logger,
 		pedro.WithTools(chatTools...), pedro.WithChannel(twitchirc.Channel))
 	if err != nil {
 		logger.Error("failed to setup twitch LLM", "error", err.Error())
@@ -106,6 +109,9 @@ func main() {
 			logger.Error("pedro's chat tools are not registered with kei-proxy; Kei will deny them", "error", err.Error())
 		}
 	}()
+
+	// Follow the Kei model profile; stops on shutdown like the retries above.
+	go twitchllm.WatchModel(ctx, modelRefreshInterval)
 
 	// Load moderation config if enabled
 	var modConfig *ai.ModerationConfig
@@ -138,12 +144,18 @@ func main() {
 		)
 	}
 
+	moderationOn := modConfig != nil && modConfig.Enabled
+	if err := checkEnvModel(model, llmPath, moderationOn, faqConfig != ""); err != nil {
+		logger.Error("missing model configuration", "error", err.Error())
+		os.Exit(1)
+	}
+
 	var irc *twitchirc.IRC
 	// setup twitch IRC with optional moderation
-	if modConfig != nil && modConfig.Enabled {
-		irc, err = twitchirc.SetupTwitchIRCWithModeration(wg, twitchllm, model, db, db, modConfig, logger)
+	if moderationOn {
+		irc, err = twitchirc.SetupTwitchIRCWithModeration(wg, twitchllm, twitchllm.ModelName, db, db, modConfig, model, logger)
 	} else {
-		irc, err = twitchirc.SetupTwitchIRC(wg, twitchllm, model, db, logger)
+		irc, err = twitchirc.SetupTwitchIRC(wg, twitchllm, twitchllm.ModelName, db, logger)
 	}
 	if err != nil {
 		logger.Error("failed to setup twitch IRC", "error", err.Error())
@@ -208,6 +220,23 @@ func main() {
 	Shutdown(cancel, wg, irc, stop, logger)
 }
 
+// checkEnvModel fails when moderation or FAQ is on without MODEL and
+// LLAMA_CPP_PATH: both call that server directly and do not use the Kei
+// model profile.
+func checkEnvModel(model, llmPath string, moderation, faq bool) error {
+	var features []string
+	if moderation {
+		features = append(features, "moderation")
+	}
+	if faq {
+		features = append(features, "FAQ")
+	}
+	if len(features) == 0 || (strings.TrimSpace(model) != "" && strings.TrimSpace(llmPath) != "") {
+		return nil
+	}
+	return fmt.Errorf("MODEL (or -model) and LLAMA_CPP_PATH are both required with %s on: the Kei model profile covers chat only", strings.Join(features, " and "))
+}
+
 // historyEmbeddingsURL is the OpenAI-compatible base history_search embeds
 // with: HISTORY_EMBEDDINGS_URL, else EMBEDDINGS_PATH (the embeddings
 // server FAQ uses), with "/v1" appended when missing, as the LLM setup
@@ -217,14 +246,7 @@ func historyEmbeddingsURL(historyURL, embeddingsPath string) string {
 	if u == "" {
 		u = strings.TrimSpace(embeddingsPath)
 	}
-	u = strings.TrimRight(u, "/")
-	if u == "" {
-		return ""
-	}
-	if !strings.HasSuffix(u, "/v1") {
-		u += "/v1"
-	}
-	return u
+	return pedro.OpenAIBaseURL(u)
 }
 
 // setupChatTools builds Pedro's template tools. history_search is added

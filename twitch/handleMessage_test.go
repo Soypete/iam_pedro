@@ -1,13 +1,17 @@
 package twitchirc
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Soypete/twitch-llm-bot/ai"
 	"github.com/Soypete/twitch-llm-bot/logging"
 	"github.com/Soypete/twitch-llm-bot/metrics"
 	types "github.com/Soypete/twitch-llm-bot/types"
@@ -116,6 +120,8 @@ func (f *fakeChatter) SingleMessageResponse(ctx context.Context, msg types.Twitc
 type fakeChatResponseWriter struct {
 	insertMessageCalls  int64
 	insertResponseCalls int64
+	mu                  sync.Mutex // guards responseModels
+	responseModels      []string
 }
 
 func (f *fakeChatResponseWriter) InsertMessage(ctx context.Context, msg types.TwitchMessage) (uuid.UUID, error) {
@@ -125,6 +131,9 @@ func (f *fakeChatResponseWriter) InsertMessage(ctx context.Context, msg types.Tw
 
 func (f *fakeChatResponseWriter) InsertResponse(ctx context.Context, resp types.TwitchMessage, modelName string) error {
 	atomic.AddInt64(&f.insertResponseCalls, 1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.responseModels = append(f.responseModels, modelName)
 	return nil
 }
 
@@ -171,7 +180,7 @@ func TestHandleChat_RepliesOnlyWhenMentioned(t *testing.T) {
 			irc := &IRC{
 				db:              fakeDB,
 				llm:             fakeLLM,
-				modelName:       "test",
+				modelName:       func() string { return "test" },
 				logger:          logging.Default(),
 				asyncResponseCh: make(chan types.TwitchMessage, 1),
 				chatTurnCh:      make(chan types.TwitchMessage, chatTurnQueueSize),
@@ -235,7 +244,7 @@ func TestHandleChat_returnsBeforeTurnFinishes(t *testing.T) {
 	irc := &IRC{
 		db:         &fakeChatResponseWriter{},
 		llm:        slow,
-		modelName:  "test",
+		modelName:  func() string { return "test" },
 		logger:     logging.Default(),
 		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
 		client:     v2.NewClient("test", "oauth:test"),
@@ -272,7 +281,7 @@ func TestHandleChat_dropsWhenQueueFull(t *testing.T) {
 	irc := &IRC{
 		db:         &fakeChatResponseWriter{},
 		llm:        &fakeChatter{},
-		modelName:  "test",
+		modelName:  func() string { return "test" },
 		logger:     logging.Default(),
 		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
 		client:     v2.NewClient("test", "oauth:test"),
@@ -307,7 +316,7 @@ func TestHandleChatTurns_stopsOnCancelWithoutRunningQueuedTurn(t *testing.T) {
 	irc := &IRC{
 		db:         fakeDB,
 		llm:        fakeLLM,
-		modelName:  "test",
+		modelName:  func() string { return "test" },
 		logger:     logging.Default(),
 		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
 		client:     v2.NewClient("test", "oauth:test"),
@@ -374,7 +383,7 @@ func TestStartChatTurnWorker_startsOnceAndRunsTurnsOneAtATime(t *testing.T) {
 	irc := &IRC{
 		db:         &fakeChatResponseWriter{},
 		llm:        gated,
-		modelName:  "test",
+		modelName:  func() string { return "test" },
 		logger:     logging.Default(),
 		chatTurnCh: make(chan types.TwitchMessage, chatTurnQueueSize),
 		client:     v2.NewClient("test", "oauth:test"),
@@ -404,5 +413,66 @@ func TestStartChatTurnWorker_startsOnceAndRunsTurnsOneAtATime(t *testing.T) {
 	})
 	if got := atomic.LoadInt64(&gated.maxConcurrent); got != 1 {
 		t.Errorf("maxConcurrent = %d, want 1", got)
+	}
+}
+
+func TestRunChatTurn_storesCurrentModel(t *testing.T) {
+	model := "model-1"
+	db := &fakeChatResponseWriter{}
+	irc := &IRC{
+		db:              db,
+		llm:             &fakeChatter{},
+		modelName:       func() string { return model },
+		moderationModel: "moderation-model",
+		logger:          logging.Default(),
+	}
+	irc.runChatTurn(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi pedro"})
+	model = "model-2"
+	irc.runChatTurn(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi pedro"})
+
+	if want := []string{"model-1", "model-2"}; !slices.Equal(db.responseModels, want) {
+		t.Errorf("stored models = %v, want %v", db.responseModels, want)
+	}
+}
+
+func TestSetupTwitchIRC_requiresModelName(t *testing.T) {
+	setups := map[string]func() (*IRC, error){
+		"plain": func() (*IRC, error) {
+			return SetupTwitchIRC(&sync.WaitGroup{}, &fakeChatter{}, nil, &fakeChatResponseWriter{}, nil)
+		},
+		"with moderation": func() (*IRC, error) {
+			return SetupTwitchIRCWithModeration(&sync.WaitGroup{}, &fakeChatter{}, nil, &fakeChatResponseWriter{}, nil, nil, "moderation-model", nil)
+		},
+	}
+	for name, setup := range setups {
+		t.Run(name, func(t *testing.T) {
+			if irc, err := setup(); err == nil || irc != nil {
+				t.Fatalf("setup = %v, %v, want nil and an error", irc, err)
+			}
+		})
+	}
+}
+
+type pausedChatter struct{}
+
+func (pausedChatter) SingleMessageResponse(context.Context, types.TwitchMessage, uuid.UUID) (types.TwitchMessage, error) {
+	return types.TwitchMessage{}, fmt.Errorf("no profile: %w", ai.ErrChatPaused)
+}
+
+func TestRunChatTurn_pausedSendsAndLogsNothing(t *testing.T) {
+	db := &fakeChatResponseWriter{}
+	var logs bytes.Buffer
+	irc := &IRC{
+		db:        db,
+		llm:       pausedChatter{},
+		modelName: func() string { return "test" },
+		logger:    logging.NewLogger(logging.LogLevel("info"), &logs),
+	}
+	irc.runChatTurn(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi pedro"})
+	if got := atomic.LoadInt64(&db.insertResponseCalls); got != 0 {
+		t.Errorf("responses stored = %d, want 0", got)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("logs = %q, want none at info and above", logs.String())
 	}
 }

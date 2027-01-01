@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/haikeilabs/agentware/go/llm"
 	"github.com/haikeilabs/agentware/go/tools"
 )
 
@@ -14,11 +15,14 @@ import (
 // httptest server, so the backend's own error wrapping is exercised.
 func newHTTPAgent(t *testing.T, endpoint string) *Agent {
 	t.Helper()
+	backend, err := llm.NewBackend(llm.Config{BaseURL: endpoint, Model: "test-model"})
+	if err != nil {
+		t.Fatalf("NewBackend() error = %v", err)
+	}
 	agent, err := New(Config{
-		ModelEndpoint: endpoint,
-		ModelName:     "test-model",
-		KeiClient:     allowClient(),
-		Tools:         []tools.Tool{&fakeTool{name: "web_search"}},
+		Backend:   backend,
+		KeiClient: allowClient(),
+		Tools:     []tools.Tool{&fakeTool{name: "web_search"}},
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)

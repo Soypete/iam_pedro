@@ -35,7 +35,8 @@ const chatTurnQueueSize = 8
 type IRC struct {
 	db                       database.ChatResponseWriter
 	modDB                    database.ModActionWriter
-	modelName                string
+	modelName                func() string // chat model stored with each response, read at insert time
+	moderationModel          string        // model the moderation monitor calls on LLAMA_CPP_PATH
 	wg                       *sync.WaitGroup
 	clientMu                 sync.RWMutex // guards client
 	client                   *v2.Client
@@ -77,12 +78,20 @@ type IRC struct {
 }
 
 // SetupTwitchIRC sets up the IRC, configures oauth, and inits connection functions.
-func SetupTwitchIRC(wg *sync.WaitGroup, llm ai.Chatter, modelName string, db database.ChatResponseWriter, logger *logging.Logger) (*IRC, error) {
-	return SetupTwitchIRCWithModeration(wg, llm, modelName, db, nil, nil, logger)
+// modelName returns the current chat model, which can change while running;
+// it is read each time a response is stored.
+func SetupTwitchIRC(wg *sync.WaitGroup, llm ai.Chatter, modelName func() string, db database.ChatResponseWriter, logger *logging.Logger) (*IRC, error) {
+	return SetupTwitchIRCWithModeration(wg, llm, modelName, db, nil, nil, "", logger)
 }
 
-// SetupTwitchIRCWithModeration sets up the IRC with optional moderation support
-func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName string, db database.ChatResponseWriter, modDB database.ModActionWriter, modConfig *ai.ModerationConfig, logger *logging.Logger) (*IRC, error) {
+// SetupTwitchIRCWithModeration sets up the IRC with optional moderation support.
+// moderationModel is the model the moderation monitor calls on
+// LLAMA_CPP_PATH; it is separate from the chat model. A nil modelName is an
+// error.
+func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName func() string, db database.ChatResponseWriter, modDB database.ModActionWriter, modConfig *ai.ModerationConfig, moderationModel string, logger *logging.Logger) (*IRC, error) {
+	if modelName == nil {
+		return nil, errors.New("twitch: modelName is required")
+	}
 	if logger == nil {
 		logger = logging.Default()
 	}
@@ -93,6 +102,7 @@ func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName 
 		wg:              wg,
 		llm:             llm,
 		modelName:       modelName,
+		moderationModel: moderationModel,
 		logger:          logger,
 		asyncResponseCh: make(chan types.TwitchMessage, 10),
 		chatTurnCh:      make(chan types.TwitchMessage, chatTurnQueueSize),
@@ -232,7 +242,7 @@ func (irc *IRC) ConnectIRC(ctx context.Context, wg *sync.WaitGroup) error {
 		monitor, err := moderation.NewMonitor(
 			irc.modConfig,
 			llmPath,
-			irc.modelName,
+			irc.moderationModel,
 			irc.helixClient,
 			irc.modDB,
 			irc.broadcasterID,
@@ -350,7 +360,7 @@ func (irc *IRC) handleAsyncResponses(ctx context.Context) {
 			// FAQ responses have Username = "Pedro_FAQ"
 			if response.Username != "Pedro_FAQ" {
 				// Store the response in the database (web search responses, etc.)
-				err := irc.db.InsertResponse(ctx, response, irc.modelName)
+				err := irc.db.InsertResponse(ctx, response, irc.modelName())
 				if err != nil {
 					irc.logger.Error("failed to insert async response into database", "error", err.Error(), "messageID", response.UUID)
 				} else {

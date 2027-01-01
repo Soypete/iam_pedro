@@ -48,7 +48,6 @@ func TestClientStruct(t *testing.T) {
 		client := &Client{}
 		_ = client.agent
 		_ = client.chatHistory
-		_ = client.modelName
 		_ = client.logger
 		_ = client.streamConfig
 		_ = client.streamAddendum

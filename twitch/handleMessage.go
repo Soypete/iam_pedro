@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Soypete/twitch-llm-bot/ai"
 	"github.com/Soypete/twitch-llm-bot/metrics"
 	types "github.com/Soypete/twitch-llm-bot/types"
 	v2 "github.com/gempir/go-twitch-irc/v2"
@@ -119,11 +120,16 @@ func (irc *IRC) runChatTurn(ctx context.Context, chat types.TwitchMessage) {
 			irc.logger.Info("chat turn canceled during shutdown", "messageID", messageID)
 			return
 		}
+		// Logged once by the agent when chat pauses, so not per message.
+		if errors.Is(err, ai.ErrChatPaused) {
+			irc.logger.Debug("chat is paused, not replying", "messageID", messageID)
+			return
+		}
 		irc.logger.Error("failed to get response from LLM", "error", err.Error(), "messageID", messageID)
 		return
 	}
 
-	err = irc.db.InsertResponse(ctx, resp, irc.modelName)
+	err = irc.db.InsertResponse(ctx, resp, irc.modelName())
 	if err != nil {
 		irc.logger.Error("failed to insert response into types", "error", err.Error(), "messageID", resp.UUID)
 		// continue to send the response even if it fails to insert into the types
