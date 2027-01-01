@@ -117,6 +117,7 @@ func (f *fakeChatter) SingleMessageResponse(ctx context.Context, msg types.Twitc
 type fakeChatResponseWriter struct {
 	insertMessageCalls  int64
 	insertResponseCalls int64
+	mu                  sync.Mutex // guards responseModels
 	responseModels      []string
 }
 
@@ -127,6 +128,8 @@ func (f *fakeChatResponseWriter) InsertMessage(ctx context.Context, msg types.Tw
 
 func (f *fakeChatResponseWriter) InsertResponse(ctx context.Context, resp types.TwitchMessage, modelName string) error {
 	atomic.AddInt64(&f.insertResponseCalls, 1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.responseModels = append(f.responseModels, modelName)
 	return nil
 }
