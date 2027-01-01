@@ -63,3 +63,12 @@ jobs:
       env:
         PEDRO_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
       run: go test ./... -v -cover -covermode=atomic
+
+  # The Twitch image runs these scripts with Alpine's shell, not the runner's.
+  test-kei-scripts-alpine:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v3
+
+    - name: Test deploy/kei on Alpine
+      run: docker run --rm -v "$PWD:/src:ro" -w /src golang:1.27-alpine go test ./deploy/kei -v
