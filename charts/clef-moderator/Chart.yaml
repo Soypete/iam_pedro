@@ -1,0 +1,6 @@
+apiVersion: v2
+name: clef-moderator
+description: Clef Discord moderator (warn and capped timeouts only, each authorized by Kei; kei-proxy in-container)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

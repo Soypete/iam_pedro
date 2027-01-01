@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "questions": {
+    "scam": {
+      "type": "noul",
+      "instructions": "Is this a scam or phishing attempt?"
+    },
+    "topic": {
+      "type": "choice",
+      "instructions": "Which option best describes what this message is about?",
+      "criteria": {
+        "on_topic": "about Go programming",
+        "off_topic": "anything else"
+      }
+    },
+    "severity": {
+      "type": "score",
+      "instructions": "How urgently does a moderator need to see this message?",
+      "criteria": ["none", "low", "medium", "high"]
+    }
+  }
+}

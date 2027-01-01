@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "_note": "Phrases that send a message straight to the owner as a possible self-harm flag, before Clef scores it. Matching folds case, spacing, apostrophes and hyphens, and needs whole words. It errs toward flagging: a false alarm costs one click. Review this list; it is not complete and is not a crisis tool.",
+  "phrases": [
+    "kill myself",
+    "killing myself",
+    "end my life",
+    "ending my life",
+    "take my own life",
+    "taking my own life",
+    "suicide",
+    "suicidal",
+    "self harm",
+    "hurt myself",
+    "hurting myself",
+    "cut myself",
+    "cutting myself",
+    "want to die",
+    "wanna die",
+    "want to be dead",
+    "don't want to live",
+    "don't want to be here anymore",
+    "no reason to live",
+    "nothing to live for",
+    "better off without me",
+    "better off dead",
+    "end it all",
+    "ending it all",
+    "thinking about ending it",
+    "not be around anymore"
+  ]
+}

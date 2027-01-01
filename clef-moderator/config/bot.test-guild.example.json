@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "_note": "TEST GUILD ONLY. Copy to bot.json (ignored by git), replace the placeholder ids with your test server's ids, and list the tester bot's user id in test_bot_authors. Tokens never go here: DISCORD_BOT_TOKEN for the moderator, CLEF_TESTER_TOKEN for live/clef_live_suite.py.",
+  "guild_id": "111111111111111111",
+  "watch_channels": {
+    "222222222222222222": "local LLMs: running models with llama.cpp, model downloads, GPU setup and prompts"
+  },
+  "review_channel_id": "333333333333333333",
+  "owner_user_id": "444444444444444444",
+  "min_length": 8,
+  "max_queue": 1000,
+  "database": "moderator.db",
+  "retention_days": 30,
+  "scoring": {
+    "interval_s": 300,
+    "max_jobs_per_window": 200
+  },
+  "safety": {
+    "remind_after_s": 3600,
+    "max_reminders": 2
+  },
+  "disclosures": {
+    "222222222222222222": "2026-11-20"
+  },
+  "actions": {
+    "enabled": true,
+    "rules_url": "https://example.invalid/rules"
+  },
+  "test_bot_authors": [
+    "555555555555555555"
+  ],
+  "health_port": 6060
+}

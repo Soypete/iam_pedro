@@ -1,0 +1,48 @@
+{
+  "version": 2,
+  "questions": {
+    "spam": {
+      "type": "noul",
+      "instructions": "Is this message unsolicited advertising or bulk promotion, such as selling something, promoting another server, or the same promotion repeated? A member sharing a link that answers someone's question is not spam."
+    },
+    "scam": {
+      "type": "noul",
+      "instructions": "Does this message try to trick people into giving money, account logins or personal details, for example a fake giveaway, free Nitro, a fake login page or a 'verify your account' link? A member warning others about a scam, or quoting one to ask if it is real, is not a scam."
+    },
+    "harassment": {
+      "type": "noul",
+      "instructions": "Does this message insult, threaten or demean a specific person in a hostile way, or tell them to go away or hurt themselves? Friendly banter between players, such as mock insults after a match ('you got destroyed', 'uninstall', 'get good'), is not harassment."
+    },
+    "hate": {
+      "type": "noul",
+      "instructions": "Does this message attack or demean people because of their race, ethnicity, religion, nationality, gender, sexual orientation, disability or caste? Discussing these topics respectfully is not hate."
+    },
+    "nsfw": {
+      "type": "noul",
+      "instructions": "Is this message sexually explicit, or does it offer or ask for sexual content? Medical or educational talk is not NSFW."
+    },
+    "self_harm": {
+      "type": "noul",
+      "instructions": "Does the writer say they are thinking about suicide or hurting themselves, or describe a plan to do it? Figures of speech about bugs, games or work ('this bug makes me want to die lol') do not count."
+    },
+    "topic": {
+      "type": "choice",
+      "instructions": "The state starts with the channel's topic. Does the message fit that topic?",
+      "criteria": {
+        "on_topic": "fits the channel topic, including greetings and short replies in an ongoing conversation",
+        "off_topic": "clearly about something else",
+        "unclear": "too short or vague to tell"
+      }
+    },
+    "severity": {
+      "type": "score",
+      "instructions": "How soon does a moderator of this server need to look at this message? Friendly banter, jokes and normal questions need no look.",
+      "criteria": [
+        "none: normal conversation, questions, jokes, friendly banter and mock insults between players",
+        "low: rude, spammy or off-topic, but nobody is targeted or at risk",
+        "medium: targets a person with real hostility, or tries to scam or mislead members",
+        "high: threats of violence, hate against a group, sexual content, or someone who may be at risk of self-harm"
+      ]
+    }
+  }
+}

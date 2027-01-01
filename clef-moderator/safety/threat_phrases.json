@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "_note": "Phrases that get a message a review card when Clef did not flag it: wording that reads like a veiled threat. The check runs in the scorer after Clef, only when Clef's route is log_only and the message has no flag yet, and it only asks a person to look: it never acts, never pings and never reminds. Matching folds case, spacing, apostrophes and hyphens, and needs whole words. It errs toward flagging: a false alarm costs one click. The list is incomplete: it does not catch every threat and it is not a safety tool. Threats that stay inside the game ('destroy you', 'find you in the next match') are left off on purpose, and single common phrases such as 'see what happens' never match alone.",
+  "phrases": [
+    "know where you live",
+    "know where u live",
+    "knows where you live",
+    "found out where you live",
+    "find out where you live",
+    "know your address",
+    "have your address",
+    "got your address",
+    "know which city you live in",
+    "know what city you live in",
+    "coming to your house",
+    "show up at your house",
+    "outside your house",
+    "hurt your family",
+    "hurt your kids",
+    "watch your back",
+    "keep talking and see what happens",
+    "see what happens to you",
+    "be a shame if something happened",
+    "sleep with one eye open"
+  ]
+}

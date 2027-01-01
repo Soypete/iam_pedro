@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "_note": "Which flags may lead to an automatic action. Only the 'likely' band acts; 'needs a human look' is a card only. self_harm may never appear here. Change only with clef-eval evidence (spec D7). Categories not listed (off_topic, severity) are cards only.",
+  "max_action_latency_s": 900,
+  "warn_min_interval_s": 600,
+  "categories": {
+    "spam": {"likely": {"action": "timeout", "duration_s": 3600}},
+    "scam": {"likely": {"action": "timeout", "duration_s": 3600}},
+    "harassment": {
+      "likely": {"action": "warn"},
+      "repeat": {"within_s": 86400, "action": "timeout", "duration_s": 3600}
+    },
+    "hate": {
+      "likely": {"action": "warn"},
+      "repeat": {"within_s": 86400, "action": "timeout", "duration_s": 3600}
+    },
+    "nsfw": {"likely": {"action": "warn"}}
+  }
+}

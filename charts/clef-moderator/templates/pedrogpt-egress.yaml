@@ -1,0 +1,21 @@
+{{- if .Values.pedroEgress.enabled }}
+{{- /* The Tailscale operator owns .spec.externalName once it has rewritten it. Send
+back its current value so a server-side apply (Helm 4) does not conflict with it. */}}
+{{- $live := lookup "v1" "Service" .Release.Namespace .Values.pedroEgress.name }}
+# Tailscale operator egress proxy: lets pods reach pedrogpt by its MagicDNS name.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.pedroEgress.name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "clef.labels" . | nindent 4 }}
+  annotations:
+    tailscale.com/tailnet-fqdn: {{ .Values.pedroEgress.tailnetFqdn | quote }}
+spec:
+  type: ExternalName
+  externalName: {{ dig "spec" "externalName" "placeholder" $live }}   # the Tailscale operator rewrites this
+  ports:
+    - name: http
+      port: {{ .Values.pedroEgress.port }}
+      protocol: TCP
+{{- end }}
