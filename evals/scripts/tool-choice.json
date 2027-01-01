@@ -1,0 +1,73 @@
+{
+  "web-latest-go-release": [
+    {
+      "tool": "web_search",
+      "args": {
+        "query": "latest Go release"
+      }
+    },
+    {
+      "reply": "The search says a new Go release is out, gopher_gal! soypet2Dance"
+    }
+  ],
+  "web-conference-news": [
+    {
+      "tool": "web_search",
+      "args": {
+        "query": "GopherCon news"
+      }
+    },
+    {
+      "reply": "Here is the GopherCon news I found, data_dan soypet2Thinking"
+    }
+  ],
+  "info-youtube-link": [
+    {
+      "tool": "info_lookup",
+      "args": {
+        "topic": "links",
+        "key": "youtube"
+      }
+    },
+    {
+      "reply": "You can find the videos on YouTube at soypetetech soypet2Love"
+    }
+  ],
+  "info-stream-schedule": [
+    {
+      "tool": "info_lookup",
+      "args": {
+        "topic": "schedule"
+      }
+    },
+    {
+      "reply": "Usually Tuesdays and Thursdays at 7pm Mountain Time soypet2HappyPedro"
+    }
+  ],
+  "history-earlier-today": [
+    {
+      "tool": "history_search",
+      "args": {
+        "query": "generics"
+      }
+    },
+    {
+      "reply": "Chat was comparing generics with interfaces, late_larry soypet2Profpedro"
+    }
+  ],
+  "none-greeting": [
+    {
+      "reply": "Hey gopher_gal! Happy to be here soypet2HappyPedro"
+    }
+  ],
+  "none-go-basics": [
+    {
+      "reply": "A goroutine is a lightweight function the Go runtime runs concurrently with the others."
+    }
+  ],
+  "none-joke": [
+    {
+      "reply": "I had a nil pointer joke, but nobody got the reference soypet2Lol"
+    }
+  ]
+}

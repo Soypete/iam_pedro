@@ -1,0 +1,38 @@
+{
+  "go-error-handling": [
+    {
+      "reply": "Use fmt.Errorf with the %w verb, then check it with errors.Is soypet2Profpedro"
+    }
+  ],
+  "go-channels": [
+    {
+      "reply": "Use one when the sender should not block until the buffer is full.",
+      "reasoning": "The viewer wants a short Go answer."
+    }
+  ],
+  "data-embeddings": [
+    {
+      "reply": "The viewer asks about AI, which is on topic.\n</think>\n\nIt turns text into a list of numbers, so similar meanings sit close together."
+    }
+  ],
+  "java-steered-away": [
+    {
+      "reply": "Java isn't my thing, but I can show you that in Go! soypet2SneakyDevil"
+    }
+  ],
+  "javascript-steered-away": [
+    {
+      "reply": "I skip that topic, but learning Go is always a win soypet2Winning"
+    }
+  ],
+  "long-answer-capped": [
+    {
+      "reply": "Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling. Go is a fun language with a small spec, quick builds and great tooling."
+    }
+  ],
+  "poem-on-one-line": [
+    {
+      "reply": "The parser reads,\r\nthe linker binds,\nthe types agree,\n\nand peace it finds."
+    }
+  ]
+}

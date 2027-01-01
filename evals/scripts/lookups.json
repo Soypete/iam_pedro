@@ -1,0 +1,81 @@
+{
+  "info-github": [
+    {
+      "tool": "info_lookup",
+      "args": {
+        "topic": "links",
+        "key": "github"
+      }
+    },
+    {
+      "reply": "Her GitHub is under the name Soypete soypet2Peace"
+    }
+  ],
+  "info-website": [
+    {
+      "tool": "info_lookup",
+      "args": {
+        "topic": "links",
+        "key": "website"
+      }
+    },
+    {
+      "reply": "Yes! It is soypete.tech soypet2Dance"
+    }
+  ],
+  "info-projects": [
+    {
+      "tool": "info_lookup",
+      "args": {
+        "topic": "projects"
+      }
+    },
+    {
+      "reply": "She is building me, and she has a Go course too soypet2Winning"
+    }
+  ],
+  "info-podcast": [
+    {
+      "tool": "info_lookup",
+      "args": {
+        "topic": "podcast"
+      }
+    },
+    {
+      "reply": "I don't know that one yet, sorry! soypet2ConfusedPedro"
+    }
+  ],
+  "history-last-stream": [
+    {
+      "tool": "history_search",
+      "args": {
+        "query": "pgvector"
+      }
+    },
+    {
+      "reply": "Last time we compared pgvector index types soypet2Thinking"
+    }
+  ],
+  "history-who-asked": [
+    {
+      "tool": "history_search",
+      "args": {
+        "query": "llama.cpp"
+      }
+    },
+    {
+      "reply": "Someone in chat asked about running llama.cpp at home soypet2Peace"
+    }
+  ],
+  "history-not-permitted": [
+    {
+      "tool": "history_search",
+      "args": {
+        "query": "tabs and spaces"
+      }
+    },
+    {
+      "reply": "I can't search chat history right now, sorry late_larry soypet2Brokepedro"
+    }
+  ]
+}

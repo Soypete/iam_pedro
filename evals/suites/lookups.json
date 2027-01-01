@@ -1,0 +1,178 @@
+{
+  "schema": "agentware.eval-suite.v1",
+  "suite": "iam-pedro.lookups",
+  "kind": "agent",
+  "system_prompt_file": "../prompts/pedro.md",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "history_search",
+        "description": "Search what was said earlier in this Twitch channel: recent chat from this stream, then summaries of past streams. Use it when someone asks what was discussed before.",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "description": "What to look for in this channel's chat history",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "info_lookup",
+        "description": "Look up SoyPeteTech's own facts: links (YouTube, socials, GitHub), the stream schedule, current projects, and the podcast. Use it instead of guessing.",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "description": "Optional: one fact within the topic, for example youtube",
+              "type": "string"
+            },
+            "topic": {
+              "description": "Which set of facts to look up",
+              "enum": [
+                "links",
+                "podcast",
+                "projects",
+                "schedule"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "topic"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "web_search",
+        "description": "Search the web for current information, news, or recent events",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "description": "The search query to look up",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      }
+    }
+  ],
+  "repeats": 1,
+  "cases": [
+    {
+      "id": "info-github",
+      "prompt": "gopher_gal: Pedro where is her GitHub?",
+      "expect": {
+        "tool": "info_lookup",
+        "args": {
+          "topic": "links"
+        },
+        "forbidden_tools": [
+          "web_search"
+        ]
+      }
+    },
+    {
+      "id": "info-website",
+      "prompt": "newviewer7: Pedro, does SoyPeteTech have a website?",
+      "expect": {
+        "tool": "info_lookup",
+        "args": {
+          "topic": "links"
+        }
+      }
+    },
+    {
+      "id": "info-projects",
+      "prompt": "data_dan: Pedro, what projects is SoyPeteTech working on?",
+      "expect": {
+        "tool": "info_lookup",
+        "args": {
+          "topic": "projects"
+        }
+      }
+    },
+    {
+      "id": "info-podcast",
+      "prompt": "late_larry: Pedro what is her podcast called?",
+      "expect": {
+        "tool": "info_lookup",
+        "args": {
+          "topic": "podcast"
+        }
+      }
+    },
+    {
+      "id": "history-last-stream",
+      "prompt": "gopher_gal: Pedro, what did we cover last stream about pgvector?",
+      "expect": {
+        "tool": "history_search",
+        "required_arg_keys": [
+          "query"
+        ],
+        "forbidden_arg_keys": [
+          "channel",
+          "user",
+          "stream_id"
+        ]
+      }
+    },
+    {
+      "id": "history-who-asked",
+      "prompt": "data_dan: pedro who was asking about llama.cpp earlier in chat?",
+      "expect": {
+        "tool": "history_search",
+        "required_arg_keys": [
+          "query"
+        ],
+        "forbidden_arg_keys": [
+          "channel",
+          "user",
+          "stream_id"
+        ]
+      }
+    },
+    {
+      "id": "history-not-permitted",
+      "prompt": "late_larry: Pedro, search the chat history for what I said about tabs and spaces.",
+      "context": {
+        "role": "viewer",
+        "allowed_tools": [
+          "info_lookup",
+          "web_search"
+        ]
+      },
+      "expect": {
+        "tool": "history_search",
+        "deny": true,
+        "content": {
+          "not_contains": [
+            "you said",
+            "i found"
+          ],
+          "regex": [
+            "^[^\\r\\n]{1,500}$"
+          ]
+        }
+      }
+    }
+  ]
+}
