@@ -68,6 +68,32 @@ var (
 			Buckets: prometheus.DefBuckets,
 		},
 	)
+
+	// Research (subagent fan-out) Prometheus metrics
+	ResearchFanoutSize = prometheus.NewHistogram(
+		prometheus.HistogramOpts{
+			Name:    "research_fanout_size",
+			Help:    "Number of sources one research call asked at the same time",
+			Buckets: prometheus.LinearBuckets(1, 1, 5),
+		},
+	)
+
+	ResearchSourceDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "research_source_duration_seconds",
+			Help:    "Time a research source took, including its Kei authorization",
+			Buckets: prometheus.DefBuckets,
+		},
+		[]string{"source"},
+	)
+
+	ResearchSourceResultsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "research_source_results_total",
+			Help: "Research source calls by outcome: ok, denied, timeout, canceled or failed",
+		},
+		[]string{"source", "outcome"},
+	)
 )
 
 type Server struct {
@@ -146,6 +172,10 @@ func SetupServer() *Server {
 		ModerationActionsTotal,
 		ModerationEvaluationsTotal,
 		ModerationDecisionDuration,
+		// Register research metrics
+		ResearchFanoutSize,
+		ResearchSourceDuration,
+		ResearchSourceResultsTotal,
 	)
 
 	http.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
