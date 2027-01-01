@@ -20,6 +20,14 @@ discordBot:
 twitchBot:
   enabled: true
   tailscaleIngress: true
+  # Runs kei-proxy inside the bot's container. Turn it on together with an image
+  # that contains kei-proxy: those images do not have /app/twitch/twitch, which
+  # the chart runs when this is off. Also needs the OpenBao role pedro-twitch
+  # (pedro-ops scripts/kei/setup-openbao-roles.sh), which works only for a
+  # release in namespace chatbot.
+  kei:
+    enabled: false
+    controlPlaneUrl: "https://app.haikeilabs.com"
   openbaoInjection: false
   image:
     repository: 100.81.89.62:5000/pedro-twitch
