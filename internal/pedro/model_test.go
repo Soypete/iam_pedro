@@ -213,6 +213,7 @@ func TestNew_modelSource(t *testing.T) {
 				socket = proxy.path
 			}
 			refreshes, fallbacks := metrics.ModelProfileRefreshCount.Value(), metrics.ModelEnvFallbackCount.Value()
+			failures := metrics.ModelProfileRefreshFailCount.Value()
 			var logs bytes.Buffer
 			agent := newModelAgent(t, socket, envLLM.URL, &logs)
 
@@ -230,6 +231,13 @@ func TestNew_modelSource(t *testing.T) {
 			wantRefresh, wantFallback := int64(0), int64(1)
 			if tt.source != "env" {
 				wantRefresh, wantFallback = 1, 0
+			}
+			wantFail := wantFallback
+			if socket == "" { // nothing to read
+				wantFail = 0
+			}
+			if got := metrics.ModelProfileRefreshFailCount.Value() - failures; got != wantFail {
+				t.Errorf("refresh fail count rose by %d, want %d", got, wantFail)
 			}
 			if got := metrics.ModelProfileRefreshCount.Value() - refreshes; got != wantRefresh {
 				t.Errorf("refresh count rose by %d, want %d", got, wantRefresh)
@@ -315,6 +323,47 @@ func TestWatchModel_backendUnavailableRereadsNow(t *testing.T) {
 	}
 }
 
+func TestNew_bothSourcesFailKeepsKeiReason(t *testing.T) {
+	proxy := startFakeProxy(t, agentConfigBody(t, nil))
+	_, err := New(Config{SocketPath: proxy.path, KeiClient: allowClient()})
+	if err == nil || !strings.Contains(err.Error(), "LLAMA_CPP_PATH") || !errors.Is(err, errNoModelProfile) {
+		t.Fatalf("New() error = %v, want the missing env value and errNoModelProfile", err)
+	}
+}
+
+func TestNew_profileThroughAuthorizationSocket(t *testing.T) {
+	proxy := startFakeProxy(t, agentConfigBody(t, activeProfile("kei-model", "http://llm.example:8000")))
+	agent, err := New(Config{SocketPath: proxy.path}) // no injected KeiClient
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if got := agent.ModelName(); got != "kei-model" {
+		t.Errorf("ModelName() = %q, want kei-model", got)
+	}
+}
+
+func TestWatchModel_limitsRechecks(t *testing.T) {
+	down := startFakeLLM(t, "down", nil)
+	downURL := down.URL
+	down.Close()
+	proxy := startFakeProxy(t, agentConfigBody(t, activeProfile("model-1", downURL)))
+	agent := newModelAgent(t, proxy.path, "http://127.0.0.1:1", io.Discard)
+	before := proxy.readCount()
+	watchModel(t, agent, time.Hour)
+
+	for range 3 {
+		_, err := agent.Chat(context.Background(), ChatRequest{SystemPrompt: "you are pedro", UserMessage: "viewer: hi"})
+		if !errors.Is(err, ErrBackendUnavailable) {
+			t.Fatalf("Chat() error = %v, want ErrBackendUnavailable", err)
+		}
+		eventually(t, "the recheck request to be taken", func() bool { return len(agent.modelRecheck) == 0 })
+	}
+	eventually(t, "the first recheck", func() bool { return proxy.readCount() > before })
+	if got := proxy.readCount() - before; got != 1 {
+		t.Errorf("profile read %d times after 3 failed turns, want 1", got)
+	}
+}
+
 func TestWatchModel_failedRefreshKeepsLastGood(t *testing.T) {
 	inactive := activeProfile("model-2", "http://llm.example")
 	inactive["status"] = "disabled"
@@ -380,8 +429,8 @@ func TestLoggableEndpoint(t *testing.T) {
 		{"http://bad host\x7f", "(unparseable)"},
 	}
 	for _, tt := range tests {
-		if got := loggableEndpoint(tt.in); got != tt.want {
-			t.Errorf("loggableEndpoint(%q) = %q, want %q", tt.in, got, tt.want)
+		if got := LoggableEndpoint(tt.in); got != tt.want {
+			t.Errorf("LoggableEndpoint(%q) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 }

@@ -21,93 +21,93 @@ const (
 	// modelReadTimeout bounds one profile read, so a stalled kei-proxy
 	// cannot hold up startup for long.
 	modelReadTimeout = 5 * time.Second
+	// modelRecheckGap is the least time between two re-reads asked for by
+	// failed turns, so an outage does not poll kei-proxy on every message.
+	modelRecheckGap = 30 * time.Second
 	// profileStatusActive is the only profile status Pedro uses.
 	profileStatusActive = "active"
 )
 
-// ErrNoModelProfile means Kei answered, but the agent has no usable model
+// errNoModelProfile means Kei answered, but the agent has no usable model
 // profile: none is assigned, it is not active, or it names no model or no
 // usable endpoint.
-var ErrNoModelProfile = errors.New("pedro: no usable kei model profile")
+var errNoModelProfile = errors.New("pedro: no usable kei model profile")
 
-// ModelConfig is the model Pedro talks to.
-type ModelConfig struct {
+// modelConfig is the model Pedro talks to.
+type modelConfig struct {
 	// Model is the model name sent to the backend.
 	Model string
 	// Endpoint is the OpenAI-compatible base URL.
 	Endpoint string
 }
 
-// ModelSource says which model and endpoint to use.
-type ModelSource interface {
-	// Name identifies the source in logs.
-	Name() string
-	// ModelConfig returns a complete config or an error. Errors must be
+// modelSource says which model and endpoint to use.
+type modelSource interface {
+	// name identifies the source in logs.
+	name() string
+	// read returns a complete config or an error. Errors must be
 	// safe to log: no credentials and no raw endpoint.
-	ModelConfig(ctx context.Context) (ModelConfig, error)
+	read(ctx context.Context) (modelConfig, error)
 }
 
-// EnvModelSource is the static model configuration: the -model flag or
+// envModelSource is the static model configuration: the -model flag or
 // MODEL, and LLAMA_CPP_PATH.
-type EnvModelSource struct {
+type envModelSource struct {
 	Model    string
 	Endpoint string
 }
 
-// Name implements ModelSource.
-func (EnvModelSource) Name() string { return "env" }
+func (envModelSource) name() string { return "env" }
 
-// ModelConfig implements ModelSource.
-func (s EnvModelSource) ModelConfig(context.Context) (ModelConfig, error) {
+func (s envModelSource) read(context.Context) (modelConfig, error) {
 	if s.Endpoint == "" {
-		return ModelConfig{}, errors.New("pedro: ModelEndpoint is required")
+		return modelConfig{}, errors.New("pedro: ModelEndpoint is required (LLAMA_CPP_PATH)")
 	}
 	if s.Model == "" {
-		return ModelConfig{}, errors.New("pedro: ModelName is required")
+		return modelConfig{}, errors.New("pedro: ModelName is required (-model or MODEL)")
 	}
-	return ModelConfig(s), nil
+	return modelConfig(s), nil
 }
 
-// AgentConfigReader reads the agent's Kei configuration.
+// agentConfigReader reads the agent's Kei configuration.
 // *runtimesocket.Client satisfies it.
-type AgentConfigReader interface {
+type agentConfigReader interface {
 	AgentConfig(ctx context.Context) (*runtimesocket.AgentConfig, error)
 }
 
-// KeiModelSource is the model profile assigned to Pedro's agent in Kei, read
+// keiModelSource is the model profile assigned to Pedro's agent in Kei, read
 // from kei-proxy (GET /v1/agent-config).
-type KeiModelSource struct {
-	Reader AgentConfigReader
+type keiModelSource struct {
+	Reader agentConfigReader
 }
 
-// Name implements ModelSource.
-func (KeiModelSource) Name() string { return "kei_model_profile" }
+func (keiModelSource) name() string { return "kei_model_profile" }
 
-// ModelConfig implements ModelSource. An answer without a usable profile is
-// ErrNoModelProfile; any other error means kei-proxy could not be read.
-func (s KeiModelSource) ModelConfig(ctx context.Context) (ModelConfig, error) {
+// read returns the profile. An answer without a usable profile is
+// errNoModelProfile; any other error means kei-proxy could not be read.
+func (s keiModelSource) read(ctx context.Context) (modelConfig, error) {
 	ctx, cancel := context.WithTimeout(ctx, modelReadTimeout)
 	defer cancel()
 	cfg, err := s.Reader.AgentConfig(ctx)
 	if err != nil {
-		return ModelConfig{}, fmt.Errorf("pedro: read kei agent config: %w", err)
+		return modelConfig{}, fmt.Errorf("pedro: read kei agent config: %w", err)
 	}
 	profile := cfg.ModelProfile
 	if profile == nil {
-		return ModelConfig{}, fmt.Errorf("%w: none is assigned to the agent", ErrNoModelProfile)
+		return modelConfig{}, fmt.Errorf("%w: none is assigned to the agent", errNoModelProfile)
 	}
 	if profile.Status != profileStatusActive {
-		return ModelConfig{}, fmt.Errorf("%w: profile %q has status %q", ErrNoModelProfile, profile.ProfileID, profile.Status)
+		return modelConfig{}, fmt.Errorf("%w: profile %q has status %q", errNoModelProfile, profile.ProfileID, profile.Status)
 	}
 	model := strings.TrimSpace(profile.Model)
 	if model == "" {
-		return ModelConfig{}, fmt.Errorf("%w: profile %q names no model", ErrNoModelProfile, profile.ProfileID)
+		return modelConfig{}, fmt.Errorf("%w: profile %q names no model", errNoModelProfile, profile.ProfileID)
 	}
 	endpoint := OpenAIBaseURL(profile.Endpoint)
 	if !plainHTTPURL(endpoint) {
-		return ModelConfig{}, fmt.Errorf("%w: the endpoint of profile %q is not a plain http(s) URL", ErrNoModelProfile, profile.ProfileID)
+		return modelConfig{}, fmt.Errorf("%w: the endpoint of profile %q is not a plain http(s) URL", errNoModelProfile, profile.ProfileID)
 	}
-	return ModelConfig{Model: model, Endpoint: endpoint}, nil
+	return modelConfig{Model: model, Endpoint: endpoint}, nil
 }
 
 // OpenAIBaseURL returns endpoint as an OpenAI-compatible base URL: trimmed,
@@ -130,8 +130,9 @@ func plainHTTPURL(raw string) bool {
 		u.User == nil && u.RawQuery == "" && u.Fragment == ""
 }
 
-// loggableEndpoint is endpoint reduced to scheme, host and path.
-func loggableEndpoint(endpoint string) string {
+// LoggableEndpoint is endpoint reduced to scheme, host and path, so it
+// cannot put a credential in the logs.
+func LoggableEndpoint(endpoint string) string {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return "(unparseable)"
@@ -143,7 +144,7 @@ func loggableEndpoint(endpoint string) string {
 // immutable: a model change stores a new one, and a turn keeps the one it
 // started with.
 type activeModel struct {
-	config ModelConfig
+	config modelConfig
 	source string
 	exec   executor.Executor
 }
@@ -151,29 +152,45 @@ type activeModel struct {
 // startupModel picks the model to start with: the Kei profile, else env.
 // profile is nil when no kei-proxy socket is configured. It fails only when
 // neither source has a config.
-func startupModel(ctx context.Context, profile, env ModelSource, logger *slog.Logger) (ModelConfig, string, error) {
+func startupModel(ctx context.Context, profile, env modelSource, logger *slog.Logger) (modelConfig, string, error) {
+	var profileErr error
 	if profile != nil {
-		cfg, err := profile.ModelConfig(ctx)
+		cfg, err := readProfile(ctx, profile)
 		if err == nil {
-			metrics.ModelProfileRefreshCount.Add(1)
-			logModel(logger, "pedro: model selected", cfg, profile.Name())
-			return cfg, profile.Name(), nil
+			logModel(logger, "pedro: model selected", cfg, profile.name())
+			return cfg, profile.name(), nil
 		}
+		profileErr = err
 		logger.Warn("pedro: kei model profile unavailable, falling back to MODEL and LLAMA_CPP_PATH", "error", err.Error())
 	} else {
 		logger.Info("pedro: no kei-proxy runtime socket, using MODEL and LLAMA_CPP_PATH")
 	}
-	cfg, err := env.ModelConfig(ctx)
+	cfg, err := env.read(ctx)
 	if err != nil {
-		return ModelConfig{}, "", err
+		if profileErr != nil {
+			err = fmt.Errorf("%w (kei model profile: %w)", err, profileErr)
+		}
+		return modelConfig{}, "", err
 	}
 	metrics.ModelEnvFallbackCount.Add(1)
-	logModel(logger, "pedro: model selected", cfg, env.Name())
-	return cfg, env.Name(), nil
+	logModel(logger, "pedro: model selected", cfg, env.name())
+	return cfg, env.name(), nil
 }
 
-func logModel(logger *slog.Logger, msg string, cfg ModelConfig, source string, extra ...any) {
-	logger.Info(msg, append([]any{"source", source, "model", cfg.Model, "endpoint", loggableEndpoint(cfg.Endpoint)}, extra...)...)
+// readProfile reads the profile once and counts the outcome.
+func readProfile(ctx context.Context, profile modelSource) (modelConfig, error) {
+	cfg, err := profile.read(ctx)
+	switch {
+	case err == nil:
+		metrics.ModelProfileRefreshCount.Add(1)
+	case ctx.Err() == nil: // a shutdown is not a failed read
+		metrics.ModelProfileRefreshFailCount.Add(1)
+	}
+	return cfg, err
+}
+
+func logModel(logger *slog.Logger, msg string, cfg modelConfig, source string, extra ...any) {
+	logger.Info(msg, append([]any{"source", source, "model", cfg.Model, "endpoint", LoggableEndpoint(cfg.Endpoint)}, extra...)...)
 }
 
 // ModelName is the model the next chat turn will use. It can change while
@@ -183,23 +200,29 @@ func (a *Agent) ModelName() string { return a.active.Load().config.Model }
 // WatchModel keeps the model in step with the Kei model profile until ctx is
 // done. It re-reads the profile every interval (zero or less means
 // DefaultModelRefreshInterval) and after a turn that failed with
-// ErrBackendUnavailable. A changed model or endpoint applies from the next
-// turn; a turn in progress keeps its backend. When the profile cannot be
-// read or is no longer usable, the current model stays. It returns at once
-// when the agent has no kei-proxy runtime socket. Run it once, in its own
-// goroutine.
+// ErrBackendUnavailable (at most once per modelRecheckGap). A changed model
+// or endpoint applies from the next turn; a turn in progress keeps its
+// backend. When the profile cannot be read or is no longer usable, the
+// current model stays. It returns at once when the agent has no kei-proxy
+// runtime socket. Run it once, in its own goroutine.
 func (a *Agent) WatchModel(ctx context.Context, interval time.Duration) {
 	if a.profile == nil {
 		return
 	}
 	ticker := time.NewTicker(positiveOr(interval, DefaultModelRefreshInterval))
 	defer ticker.Stop()
+	var lastRecheck time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		case <-a.modelRecheck:
+			// Dropped, not delayed: the next failed turn asks again.
+			if time.Since(lastRecheck) < modelRecheckGap {
+				continue
+			}
+			lastRecheck = time.Now()
 		}
 		a.refreshModel(ctx)
 	}
@@ -218,7 +241,7 @@ func (a *Agent) requestModelRecheck() {
 // changed. Only WatchModel's goroutine calls it, so there is one writer.
 func (a *Agent) refreshModel(ctx context.Context) {
 	current := a.active.Load()
-	cfg, err := a.profile.ModelConfig(ctx)
+	cfg, err := readProfile(ctx, a.profile)
 	if err != nil {
 		if ctx.Err() == nil {
 			a.logger.Warn("pedro: kei model profile not refreshed, keeping the current model",
@@ -226,17 +249,19 @@ func (a *Agent) refreshModel(ctx context.Context) {
 		}
 		return
 	}
-	metrics.ModelProfileRefreshCount.Add(1)
-	if cfg == current.config && a.profile.Name() == current.source {
+	if cfg == current.config && a.profile.name() == current.source {
 		return
 	}
-	next, err := a.buildModel(cfg, a.profile.Name())
+	next, err := a.buildModel(cfg, a.profile.name())
 	if err != nil {
 		a.logger.Error("pedro: could not build a backend for the new model, keeping the current one", "error", err.Error())
 		return
 	}
 	a.active.Store(next)
+	if cfg != current.config { // not when only the source changed
+		metrics.ModelSwapCount.Add(1)
+	}
 	logModel(a.logger, "pedro: model changed, used from the next turn", cfg, next.source,
 		"previous_source", current.source, "previous_model", current.config.Model,
-		"previous_endpoint", loggableEndpoint(current.config.Endpoint))
+		"previous_endpoint", LoggableEndpoint(current.config.Endpoint))
 }

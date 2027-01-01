@@ -41,7 +41,7 @@ func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath st
 		logger = logging.Default()
 	}
 
-	logger.Info("setting up twitch chat LLM client", "path", llmPath, "streamConfig", streamConfigPath)
+	logger.Info("setting up twitch chat LLM client", "path", pedro.LoggableEndpoint(llmPath), "streamConfig", streamConfigPath)
 
 	// Kei configuration: the agent resolves Pedro's service principal from
 	// KEI_SERVICE_PRINCIPAL_NAME and uses it for both the kei-proxy socket

@@ -115,7 +115,7 @@ type Config struct {
 	// SocketPath is the kei-proxy runtime socket. Empty means the
 	// KEI_RUNTIME_SOCKET_PATH environment variable. When a socket is
 	// configured, New takes the model from the agent's Kei model profile
-	// first (see KeiModelSource).
+	// first; see WatchModel.
 	SocketPath string
 	// ServicePrincipal is the name of the Kei service principal Pedro runs
 	// as. Empty means the KEI_SERVICE_PRINCIPAL_NAME environment variable.
@@ -184,8 +184,8 @@ type Config struct {
 type Agent struct {
 	// active is the model the next turn uses; see model.go.
 	active       atomic.Pointer[activeModel]
-	profile      ModelSource // nil without a kei-proxy socket
-	buildModel   func(ModelConfig, string) (*activeModel, error)
+	profile      modelSource // nil without a kei-proxy socket
+	buildModel   func(modelConfig, string) (*activeModel, error)
 	modelRecheck chan struct{}
 
 	reasoning   *reasoning.Adapter
@@ -287,9 +287,13 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 	}
 
 	registrar := cfg.ToolRegistrar
+	var socket *runtimesocket.Client // nil without a kei-proxy socket
 	var client evaluator.Client
 	if cfg.KeiClient != nil {
 		client = cfg.KeiClient
+		if path := configuredSocketPath(cfg); path != "" {
+			socket = &runtimesocket.Client{SocketPath: path, Timeout: cfg.KeiTimeout}
+		}
 	} else {
 		var principal *runtimesocket.ServicePrincipalIdentity
 		if servicePrincipal != "" {
@@ -305,8 +309,9 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 		}
 		switch ac := authClient.(type) {
 		case *runtimesocket.AuthorizationClient:
-			if registrar == nil && ac.Socket != nil {
-				registrar = toolsync.SocketRegistrar{Client: ac.Socket}
+			socket = ac.Socket
+			if registrar == nil && socket != nil {
+				registrar = toolsync.SocketRegistrar{Client: socket}
 			}
 			cfg.Logger.Info("pedro: kei authorization via kei-proxy runtime socket", "socket", configuredSocketPath(cfg))
 		default:
@@ -360,29 +365,29 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 	}
 	if cfg.Backend != nil {
 		agent.active.Store(&activeModel{
-			config: ModelConfig{Model: cfg.Backend.ModelName()},
+			config: modelConfig{Model: cfg.Backend.ModelName()},
 			source: "injected",
 			exec:   newExecutor(cfg.Backend),
 		})
 		return agent, nil
 	}
 
-	agent.buildModel = func(mc ModelConfig, source string) (*activeModel, error) {
+	agent.buildModel = func(mc modelConfig, source string) (*activeModel, error) {
 		backend, err := llm.NewBackend(llm.Config{BaseURL: mc.Endpoint, Model: mc.Model})
 		if err != nil {
 			return nil, fmt.Errorf("pedro: create llm backend: %w", err)
 		}
 		return &activeModel{config: mc, source: source, exec: newExecutor(backend)}, nil
 	}
-	if socketPath := configuredSocketPath(cfg); socketPath != "" {
-		agent.profile = KeiModelSource{Reader: &runtimesocket.Client{SocketPath: socketPath}}
+	if socket != nil {
+		agent.profile = keiModelSource{Reader: socket}
 	}
-	env := EnvModelSource{Model: cfg.ModelName, Endpoint: cfg.ModelEndpoint}
-	modelConfig, modelSource, err := startupModel(context.Background(), agent.profile, env, cfg.Logger)
+	env := envModelSource{Model: cfg.ModelName, Endpoint: cfg.ModelEndpoint}
+	startConfig, startSource, err := startupModel(context.Background(), agent.profile, env, cfg.Logger)
 	if err != nil {
 		return nil, err
 	}
-	active, err := agent.buildModel(modelConfig, modelSource)
+	active, err := agent.buildModel(startConfig, startSource)
 	if err != nil {
 		return nil, err
 	}
