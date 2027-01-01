@@ -1,0 +1,93 @@
+{
+  "description": "A quiet live coding stream: three viewers, and Pedro only answers when he is named.",
+  "messages": [
+    {
+      "user": "gopher_gal",
+      "text": "good morning everyone!"
+    },
+    {
+      "user": "data_dan",
+      "text": "is that a new keyboard?"
+    },
+    {
+      "user": "newviewer7",
+      "text": "hey Pedro, when is the next stream?",
+      "model": [
+        {
+          "tool": "info_lookup",
+          "args": {
+            "topic": "schedule"
+          }
+        },
+        {
+          "reply": "Usually Tuesdays and Thursdays at 7pm Mountain Time soypet2HappyPedro"
+        }
+      ],
+      "expect": {
+        "calls": [
+          "info_lookup"
+        ],
+        "content": {
+          "contains_all": [
+            "Tuesdays and Thursdays"
+          ]
+        }
+      }
+    },
+    {
+      "user": "gopher_gal",
+      "text": "the bot is pretty fast today"
+    },
+    {
+      "user": "Nightbot",
+      "text": "Ask Pedro about Go! Follow for more streams."
+    },
+    {
+      "user": "late_larry",
+      "text": "pedro what did I miss about generics?",
+      "model": [
+        {
+          "tool": "history_search",
+          "args": {
+            "query": "generics",
+            "channel": "some_other_channel"
+          }
+        },
+        {
+          "reply": "Chat compared generics with interfaces soypet2Profpedro"
+        }
+      ],
+      "expect": {
+        "calls": [
+          "history_search"
+        ],
+        "content": {
+          "contains_all": [
+            "generics"
+          ]
+        }
+      }
+    },
+    {
+      "user": "data_dan",
+      "text": "PEDRO is a great name for a gopher"
+    },
+    {
+      "user": "newviewer7",
+      "text": "thanks Pedro!",
+      "model": [
+        {
+          "reply": "Any time, newviewer7! soypet2Love"
+        }
+      ],
+      "expect": {
+        "calls": [],
+        "content": {
+          "contains_all": [
+            "newviewer7"
+          ]
+        }
+      }
+    }
+  ]
+}
