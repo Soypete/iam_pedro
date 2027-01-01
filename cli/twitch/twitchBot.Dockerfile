@@ -11,8 +11,9 @@ COPY . .
 # inside it.
 RUN CGO_ENABLED=0 GOOS=linux go build -o /out/twitch ./cli/twitch
 
-# kei-proxy: the release pinned in deploy/kei/kei-proxy.version, checksum
-# verified. KEI_PROXY_VERSION may be left empty or must equal the pin.
+# kei-proxy: the release pinned in deploy/kei (kei-proxy.version and its
+# checksums in kei-proxy.sha256). KEI_PROXY_VERSION may be left empty or must
+# equal the pin.
 FROM alpine:3.24 AS kei-proxy
 
 ARG TARGETARCH
@@ -20,9 +21,9 @@ ARG KEI_PROXY_VERSION=
 
 RUN apk add --no-cache ca-certificates curl
 
-COPY deploy/kei/ /kei/
+COPY deploy/kei/kei-proxy.version deploy/kei/kei-proxy.sha256 deploy/kei/require-pinned-kei-proxy.sh deploy/kei/install-kei-proxy.sh /kei/
 RUN version="$(sh /kei/require-pinned-kei-proxy.sh "$KEI_PROXY_VERSION" /kei/kei-proxy.version)" \
-    && TARGETARCH="$TARGETARCH" sh /kei/install-kei-proxy.sh "$version"
+    && TARGETARCH="$TARGETARCH" sh /kei/install-kei-proxy.sh "$version" /kei/kei-proxy.sha256
 
 FROM alpine:3.24
 
@@ -42,7 +43,7 @@ COPY --from=builder /build/configs/tools /app/configs/tools
 COPY --from=builder /build/configs/info /app/configs/info
 
 COPY --from=kei-proxy /usr/local/bin/kei-proxy /usr/local/bin/kei-proxy
-COPY --from=kei-proxy /kei/entrypoint.sh /usr/local/bin/pedro-entrypoint
+COPY deploy/kei/entrypoint.sh /usr/local/bin/pedro-entrypoint
 
 # kei-proxy keeps its state in /data/kei-proxy and its socket in /run/kei-proxy.
 # Mount volumes on /data (not /data/kei-proxy, which UID 10001 must own) and
