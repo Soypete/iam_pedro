@@ -259,6 +259,7 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 	if cfg.Reasoning != nil {
 		reasoningOpts = *cfg.Reasoning
 	}
+	reasoner := reasoning.New(reasoningOpts)
 
 	registry := tools.NewToolRegistry()
 	var specs []toolspec.ToolSpec
@@ -346,7 +347,7 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 			// same governed client.
 			ToolExec: delegatingExecutor{
 				inner:      genericFailExecutor{inner: toolClient, logger: cfg.Logger},
-				delegation: Delegation{Tools: toolClient, Model: backend},
+				delegation: Delegation{tools: toolClient, model: backend, reasoning: reasoner},
 			},
 			Formatter:     toolformat.GetFormatter(backend.ModelName()),
 			MaxIterations: maxIterations,
@@ -355,7 +356,7 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 
 	agent := &Agent{
 		modelRecheck:    make(chan struct{}, 1),
-		reasoning:       reasoning.New(reasoningOpts),
+		reasoning:       reasoner,
 		subject:         subject,
 		source:          source,
 		channel:         strings.TrimSpace(cfg.Channel),

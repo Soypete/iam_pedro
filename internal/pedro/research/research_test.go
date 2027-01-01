@@ -145,7 +145,7 @@ func newAgent(t *testing.T, m *model, client evaluator.Client, limiter *research
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	c, err := research.New(research.Config{
-		Sources: []research.Source{source("a"), source("b"), source("c")}, Limiter: limiter, Logger: logger,
+		ToolName: "research", Sources: []research.Source{source("a"), source("b"), source("c")}, Limiter: limiter, Logger: logger,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func newAgent(t *testing.T, m *model, client evaluator.Client, limiter *research
 func counted(t *testing.T, source, outcome string) float64 {
 	t.Helper()
 	reg := prometheus.NewRegistry()
-	reg.MustRegister(metrics.ResearchSourceResultsTotal.WithLabelValues(source, outcome))
+	reg.MustRegister(metrics.ResearchSourceCallsTotal.WithLabelValues(source, outcome))
 	families, err := reg.Gather()
 	if err != nil {
 		t.Fatal(err)
@@ -176,10 +176,12 @@ func counted(t *testing.T, source, outcome string) float64 {
 
 type found struct {
 	Findings []struct {
-		Source string `json:"source"`
-		Result any    `json:"result"`
+		Source  string `json:"source"`
+		Result  string `json:"result"`
+		Summary string `json:"summary"`
 	} `json:"findings"`
 	Unavailable []string `json:"unavailable"`
+	Note        string   `json:"note"`
 }
 
 func parse(t *testing.T, r *tools.Result) (answered []string, out found) {
@@ -269,6 +271,12 @@ func TestCoordinator_partialResults(t *testing.T) {
 				answered, out := parse(t, rt.result)
 				if !slices.Equal(answered, tt.answered) || !slices.Equal(out.Unavailable, tt.unavailable) {
 					t.Errorf("answered %v, unavailable %v, want %v, %v", answered, out.Unavailable, tt.answered, tt.unavailable)
+				}
+				if (out.Note != "") != (len(tt.unavailable) > 0) {
+					t.Errorf("note = %q with unavailable %v", out.Note, out.Unavailable)
+				}
+				if got := out.Findings[0].Result; got != tt.sources[0].output {
+					t.Errorf("result = %q, want the tool's output %q", got, tt.sources[0].output)
 				}
 				if strings.Contains(rt.result.Output, "secret") || strings.Contains(rt.result.Output, "permit") {
 					t.Errorf("the model got a failure's detail: %s", rt.result.Output)
@@ -372,16 +380,19 @@ func TestCoordinator_summaries(t *testing.T) {
 				if _, err := agent.Chat(t.Context(), pedro.ChatRequest{UserMessage: "hi"}); err != nil {
 					t.Fatal(err)
 				}
-				if rt.took > research.DefaultDeadline {
-					t.Errorf("took %v, over the deadline", rt.took)
+				if rt.took > research.DefaultCallTimeout {
+					t.Errorf("took %v, over the limit", rt.took)
 				}
 				if got := m.summaries.Load(); got != tt.calls {
 					t.Errorf("%d model calls, want %d", got, tt.calls)
 				}
 				_, out := parse(t, rt.result)
-				got, isText := out.Findings[0].Result.(string)
-				if isText != (tt.want != "") || got != tt.want {
-					t.Errorf("finding = %v, want summary %q or the full result", out.Findings[0].Result, tt.want)
+				result := tt.output
+				if tt.want != "" {
+					result = ""
+				}
+				if got := out.Findings[0]; got.Summary != tt.want || got.Result != result {
+					t.Errorf("finding = %+v, want summary %q, result %q", got, tt.want, result)
 				}
 			})
 		})
@@ -389,7 +400,7 @@ func TestCoordinator_summaries(t *testing.T) {
 }
 
 func TestCoordinator_needsTheAgent(t *testing.T) {
-	c, err := research.New(research.Config{Sources: []research.Source{source("a")}})
+	c, err := research.New(research.Config{ToolName: "research", Sources: []research.Source{source("a")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,11 +412,14 @@ func TestCoordinator_needsTheAgent(t *testing.T) {
 func TestNew_rejects(t *testing.T) {
 	a := source("a")
 	for name, sources := range map[string][]research.Source{
-		"none": nil, "duplicate": {a, a}, "no name": {{Tool: "t", Args: a.Args}}, "no tool": {{Name: "a", Args: a.Args}}, "no args": {{Name: "a", Tool: "t"}},
+		"none": nil, "duplicate": {a, a}, "no name": {{Tool: "t", Args: a.Args}}, "no tool": {{Name: "a", Args: a.Args}}, "no args": {{Name: "a", Tool: "t"}}, "itself": {{Name: "a", Tool: "research", Args: a.Args}},
 	} {
-		if _, err := research.New(research.Config{Sources: sources}); err == nil {
+		if _, err := research.New(research.Config{ToolName: "research", Sources: sources}); err == nil {
 			t.Errorf("%s: error = nil", name)
 		}
+	}
+	if _, err := research.New(research.Config{Sources: []research.Source{a}}); err == nil {
+		t.Error("no tool name: error = nil")
 	}
 }
 

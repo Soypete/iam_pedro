@@ -8,6 +8,7 @@ import (
 
 	"github.com/haikeilabs/agentware/go/llm"
 	"github.com/haikeilabs/agentware/go/middleware"
+	"github.com/haikeilabs/agentware/go/reasoning"
 	"github.com/haikeilabs/agentware/go/tools"
 )
 
@@ -28,20 +29,31 @@ const deniedPrefix = "denied by policy: "
 // Delegation is what a tool may use to do its work through other tools. The
 // agent puts one in the context of every tool call. Its tools are the
 // agent's own audited client, so a delegated call is authorized by Kei and
-// audited like a call the model makes.
+// audited like a call the model makes. Only the agent can build a working
+// one, so no other package can put an ungoverned client in its place; the zero
+// value denies every call.
 type Delegation struct {
-	// Tools runs the agent's tools behind Kei.
-	Tools middleware.ToolExecutor
-	// Model is the model of the current chat turn. Calls to it compete with
-	// chat replies for the server's slots, so callers must limit them.
-	Model llm.Backend
+	tools     middleware.ToolExecutor // the agent's tools behind Kei
+	model     llm.Backend
+	reasoning *reasoning.Adapter
+}
+
+// Model is the model of the current chat turn. Calls to it compete with chat
+// replies for the server's slots, so callers must limit them. Pass its output
+// through StripReasoning before using it.
+func (d Delegation) Model() llm.Backend { return d.model }
+
+// StripReasoning removes the reasoning from Model's output the way the agent
+// does for chat replies. It fails when the reasoning cannot be told apart.
+func (d Delegation) StripReasoning(output string) (string, error) {
+	return d.reasoning.Strip(output)
 }
 
 type delegationKey struct{}
 
-// WithDelegation returns ctx carrying d. The agent calls it; tests of
-// delegating tools may too.
-func WithDelegation(ctx context.Context, d Delegation) context.Context {
+// withDelegation returns ctx carrying d. It is unexported so that only the
+// agent decides what delegated calls go through.
+func withDelegation(ctx context.Context, d Delegation) context.Context {
 	return context.WithValue(ctx, delegationKey{}, d)
 }
 
@@ -49,7 +61,7 @@ func WithDelegation(ctx context.Context, d Delegation) context.Context {
 // false outside one.
 func DelegationFromContext(ctx context.Context) (Delegation, bool) {
 	d, ok := ctx.Value(delegationKey{}).(Delegation)
-	return d, ok && d.Tools != nil
+	return d, ok && d.tools != nil
 }
 
 // CallTool runs the named tool as a subagent of the current caller: same Kei
@@ -60,11 +72,14 @@ func DelegationFromContext(ctx context.Context) (Delegation, bool) {
 // The Kei evaluator authorizes without ctx, so CallTool can outlast ctx by
 // up to the Kei timeout.
 func (d Delegation) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
+	if d.tools == nil {
+		return "", fmt.Errorf("%w: %s: not inside a tool call of the agent", ErrToolDenied, name)
+	}
 	caller, ok := middleware.CallerFromContext(ctx)
 	if !ok {
 		return "", fmt.Errorf("%w: %s: no caller in the context", ErrToolDenied, name)
 	}
-	result, err := d.Tools.Execute(middleware.WithCallerContext(ctx, caller.Delegate("")), name, args)
+	result, err := d.tools.Execute(middleware.WithCallerContext(ctx, caller.Delegate("")), name, args)
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("%w: %s: %w", ErrToolFailed, name, err)
@@ -86,5 +101,5 @@ type delegatingExecutor struct {
 }
 
 func (e delegatingExecutor) Execute(ctx context.Context, toolName string, args map[string]any) (*tools.Result, error) {
-	return e.inner.Execute(WithDelegation(ctx, e.delegation), toolName, args)
+	return e.inner.Execute(withDelegation(ctx, e.delegation), toolName, args)
 }

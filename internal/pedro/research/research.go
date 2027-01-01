@@ -28,8 +28,8 @@ const (
 	// DefaultSourceTimeout bounds one source, its Kei authorization
 	// included.
 	DefaultSourceTimeout = 6 * time.Second
-	// DefaultDeadline bounds a whole research call, summaries included.
-	DefaultDeadline = 12 * time.Second
+	// DefaultCallTimeout bounds a whole research call, summaries included.
+	DefaultCallTimeout = 12 * time.Second
 )
 
 // Source is one place research can look. To add one (Discord, for example),
@@ -46,12 +46,15 @@ type Source struct {
 
 // Config configures a Coordinator.
 type Config struct {
+	// ToolName is the name the agent offers the Coordinator under. No source
+	// may use it: research would call itself. Required.
+	ToolName string
 	// Sources are the places research can look. Required.
 	Sources []Source
-	// SourceTimeout and Deadline are the time limits. Zero means
-	// DefaultSourceTimeout and DefaultDeadline.
+	// SourceTimeout and CallTimeout are the time limits. Zero means
+	// DefaultSourceTimeout and DefaultCallTimeout.
 	SourceTimeout time.Duration
-	Deadline      time.Duration
+	CallTimeout   time.Duration
 	// Limiter turns summaries of long results on and limits their model
 	// calls. Nil means subagents never call the model.
 	Limiter *ModelLimiter
@@ -63,13 +66,16 @@ type Config struct {
 type Coordinator struct {
 	sources       []Source
 	sourceTimeout time.Duration
-	deadline      time.Duration
+	callTimeout   time.Duration
 	limiter       *ModelLimiter
 	logger        *slog.Logger
 }
 
 // New builds a Coordinator.
 func New(cfg Config) (*Coordinator, error) {
+	if cfg.ToolName == "" {
+		return nil, errors.New("research: no tool name")
+	}
 	if len(cfg.Sources) == 0 {
 		return nil, errors.New("research: no sources")
 	}
@@ -78,20 +84,23 @@ func New(cfg Config) (*Coordinator, error) {
 		if s.Name == "" || s.Tool == "" || s.Args == nil || seen[s.Name] {
 			return nil, fmt.Errorf("research: source %q needs a unique name, a tool and an Args func", s.Name)
 		}
+		if s.Tool == cfg.ToolName {
+			return nil, fmt.Errorf("research: source %q uses %s, the research tool itself", s.Name, s.Tool)
+		}
 		seen[s.Name] = true
 	}
 	c := &Coordinator{
 		sources:       cfg.Sources,
 		sourceTimeout: cfg.SourceTimeout,
-		deadline:      cfg.Deadline,
+		callTimeout:   cfg.CallTimeout,
 		limiter:       cfg.Limiter,
 		logger:        cfg.Logger,
 	}
 	if c.sourceTimeout <= 0 {
 		c.sourceTimeout = DefaultSourceTimeout
 	}
-	if c.deadline <= 0 {
-		c.deadline = DefaultDeadline
+	if c.callTimeout <= 0 {
+		c.callTimeout = DefaultCallTimeout
 	}
 	if c.logger == nil {
 		c.logger = slog.Default()
@@ -110,11 +119,15 @@ const (
 	outcomeFailed   outcome = "failed"
 )
 
-// finding is what one source answered.
+// unavailableNote tells the model what to do about unavailable sources.
+const unavailableNote = "the unavailable sources could not be checked; tell the viewer that and do not guess what they say"
+
+// finding is what one source answered: its tool's output as it came, or a
+// summary of it. Exactly one of the two is set.
 type finding struct {
-	Source string `json:"source"`
-	// Result is the source tool's JSON output, or a text summary of it.
-	Result json.RawMessage `json:"result"`
+	Source  string `json:"source"`
+	Result  string `json:"result,omitempty"`
+	Summary string `json:"summary,omitempty"`
 }
 
 // report is the research result the model gets. Unavailable names the
@@ -123,6 +136,8 @@ type finding struct {
 type report struct {
 	Findings    []finding `json:"findings"`
 	Unavailable []string  `json:"unavailable,omitempty"`
+	// Note is set when a source is unavailable.
+	Note string `json:"note,omitempty"`
 }
 
 // Execute asks every source args names and returns what they found. Sources
@@ -147,14 +162,14 @@ func (c *Coordinator) Execute(ctx context.Context, args map[string]any) (*tools.
 	if len(asks) == 0 {
 		return &tools.Result{Error: "the call names no source"}, nil
 	}
-	metrics.ResearchFanoutSize.Observe(float64(len(asks)))
+	metrics.ResearchFanoutSources.Observe(float64(len(asks)))
 
-	runCtx, cancel := context.WithTimeout(ctx, c.deadline)
+	runCtx, cancel := context.WithTimeout(ctx, c.callTimeout)
 	defer cancel()
 	// No errgroup.WithContext: one source failing must not stop the others.
 	// The only error is the end of the chat turn, which stops them all.
 	var group errgroup.Group
-	results := make([]json.RawMessage, len(asks)) // nil: unavailable
+	results := make([]*finding, len(asks)) // nil: unavailable
 	for i, a := range asks {
 		group.Go(func() error {
 			results[i] = c.run(runCtx, delegation, a.source, a.args)
@@ -171,7 +186,10 @@ func (c *Coordinator) Execute(ctx context.Context, args map[string]any) (*tools.
 			out.Unavailable = append(out.Unavailable, a.source.Name)
 			continue
 		}
-		out.Findings = append(out.Findings, finding{Source: a.source.Name, Result: results[i]})
+		out.Findings = append(out.Findings, *results[i])
+	}
+	if len(out.Unavailable) > 0 {
+		out.Note = unavailableNote
 	}
 	if len(out.Findings) == 0 {
 		return &tools.Result{Error: fmt.Sprintf("no source answered: %v", out.Unavailable)}, nil
@@ -185,27 +203,24 @@ func (c *Coordinator) Execute(ctx context.Context, args map[string]any) (*tools.
 
 // run is one subagent: it asks source and, when summaries are on, shortens a
 // long answer. It returns nil when the source gave nothing.
-func (c *Coordinator) run(ctx context.Context, delegation pedro.Delegation, source Source, args map[string]any) json.RawMessage {
+func (c *Coordinator) run(ctx context.Context, delegation pedro.Delegation, source Source, args map[string]any) *finding {
 	start := time.Now()
 	output, err := c.call(ctx, delegation, source, args)
 	result := classify(err)
 	metrics.ResearchSourceDuration.WithLabelValues(source.Name).Observe(time.Since(start).Seconds())
-	metrics.ResearchSourceResultsTotal.WithLabelValues(source.Name, string(result)).Inc()
+	metrics.ResearchSourceCallsTotal.WithLabelValues(source.Name, string(result)).Inc()
 	if err != nil {
 		c.logger.Warn("research: source unavailable", "source", source.Name, "tool", source.Tool, "outcome", string(result), "error", err.Error())
 		return nil
 	}
-	if c.limiter != nil && delegation.Model != nil && worthSummarizing(output) {
-		summary, err := c.summarize(ctx, delegation.Model, args, output)
+	if c.limiter != nil && worthSummarizing(output) {
+		summary, err := c.summarize(ctx, delegation, args, output)
 		if err == nil {
-			return rawJSON(summary)
+			return &finding{Source: source.Name, Summary: summary}
 		}
 		c.logger.Warn("research: no summary, using the full result", "source", source.Name, "error", err.Error())
 	}
-	if json.Valid([]byte(output)) {
-		return json.RawMessage(output)
-	}
-	return rawJSON(output)
+	return &finding{Source: source.Name, Result: output}
 }
 
 // call runs the source's tool and returns no later than its time limit, even
@@ -249,10 +264,4 @@ func classify(err error) outcome {
 	default:
 		return outcomeFailed
 	}
-}
-
-// rawJSON is s as a JSON string.
-func rawJSON(s string) json.RawMessage {
-	data, _ := json.Marshal(s) // a string always encodes
-	return data
 }

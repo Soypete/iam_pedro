@@ -116,7 +116,7 @@ func NewResearch(c *Catalog, offered []string, cfg ResearchConfig) (pedro.SpecTo
 			return nil, err
 		}
 	}
-	coordinator, err := research.New(research.Config{Sources: sources, Limiter: limiter, Logger: cfg.Logger})
+	coordinator, err := research.New(research.Config{ToolName: ResearchName, Sources: sources, Limiter: limiter, Logger: cfg.Logger})
 	if err != nil {
 		return nil, err
 	}

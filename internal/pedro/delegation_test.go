@@ -27,7 +27,7 @@ func (d *delegatingTool) Execute(ctx context.Context, args map[string]any) (*too
 	if !ok {
 		return nil, errors.New("no delegation")
 	}
-	d.model = del.Model
+	d.model = del.Model()
 	d.output, d.err = del.CallTool(ctx, d.target, args)
 	return &tools.Result{Success: true, Output: "done"}, nil
 }
@@ -114,10 +114,13 @@ func TestDelegation_needsContext(t *testing.T) {
 	if _, ok := DelegationFromContext(context.Background()); ok {
 		t.Error("DelegationFromContext(background) = true")
 	}
-	if _, ok := DelegationFromContext(WithDelegation(context.Background(), Delegation{})); ok {
+	if _, ok := DelegationFromContext(withDelegation(context.Background(), Delegation{})); ok {
 		t.Error("a delegation without tools was accepted")
 	}
-	d := Delegation{Tools: nilResultExecutor{}}
+	if _, err := (Delegation{}).CallTool(context.Background(), "web_search", nil); !errors.Is(err, ErrToolDenied) {
+		t.Errorf("CallTool() on the zero value = %v, want ErrToolDenied", err)
+	}
+	d := Delegation{tools: nilResultExecutor{}}
 	if _, err := d.CallTool(context.Background(), "web_search", nil); !errors.Is(err, ErrToolDenied) {
 		t.Errorf("CallTool() without a caller = %v, want ErrToolDenied", err)
 	}

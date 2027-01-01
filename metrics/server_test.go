@@ -63,9 +63,9 @@ func TestPrometheusMetricsExist(t *testing.T) {
 	})
 
 	t.Run("research metrics are defined", func(t *testing.T) {
-		ResearchFanoutSize.Observe(2)
+		ResearchFanoutSources.Observe(2)
 		ResearchSourceDuration.WithLabelValues("test").Observe(0.0)
-		ResearchSourceResultsTotal.WithLabelValues("test", "ok").Add(0)
+		ResearchSourceCallsTotal.WithLabelValues("test", "ok").Add(0)
 	})
 }
 
