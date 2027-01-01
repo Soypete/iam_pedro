@@ -36,6 +36,10 @@ if [[ $# -eq 0 ]]; then
   exit 64
 fi
 
+# A fresh data volume has no state folder yet: make it (mode 0700) if we can.
+if [[ -n "${KEI_RUNTIME_STATE_DIR:-}" && ! -e "$KEI_RUNTIME_STATE_DIR" ]]; then
+  mkdir -p -m 0700 "$KEI_RUNTIME_STATE_DIR" 2>/dev/null || true
+fi
 if [[ ! -d "${KEI_RUNTIME_STATE_DIR:-}" ]] || [[ ! -w "${KEI_RUNTIME_STATE_DIR:-}" ]]; then
   echo "KEI_RUNTIME_STATE_DIR (${KEI_RUNTIME_STATE_DIR:-unset}) is not a writable directory; refusing to start" >&2
   exit 1
