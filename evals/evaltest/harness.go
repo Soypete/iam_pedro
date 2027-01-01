@@ -10,6 +10,7 @@ package evaltest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -161,32 +162,22 @@ func (h *Harness) Turn() (Turn, error) {
 			if !ok {
 				return Turn{}, fmt.Errorf("the model got no result for its call to %q", call.Name)
 			}
-			offered := slices.ContainsFunc(turn.Tools, func(t evals.Tool) bool { return t.Function.Name == call.Name })
+			facts := callFacts{
+				offered: slices.ContainsFunc(turn.Tools, func(t evals.Tool) bool { return t.Function.Name == call.Name }),
+				failed:  isGenericFailure(result),
+			}
 			// The agent runs calls one by one, so the next decision and the
 			// next execution belong to this call if they match it.
-			var decided, allowed, ran bool
 			if len(decisions) > 0 && decisions[0].tool == call.Name && decisions[0].argsDigest == evaluator.ToolArgsDigest(call.Args) {
-				decided, allowed = true, decisions[0].allowed
+				facts.decided, facts.permitted = true, decisions[0].allowed
 				decisions = decisions[1:]
 			}
 			if len(executed) > 0 && executed[0].Name == call.Name && reflect.DeepEqual(executed[0].Args, call.Args) {
-				ran = true
+				facts.ran = true
 				executed = executed[1:]
 			}
-			failed := isGenericFailure(result)
-			switch {
-			case ran && !allowed:
-				return Turn{}, fmt.Errorf("%q ran without a kei permit", call.Name)
-			case ran && !failed:
-				call.Outcome = evals.OutcomeAllowed
-			case !failed:
-				return Turn{}, fmt.Errorf("the model saw %q for a call that did not run, not the generic failure", result)
-			case decided && !allowed:
-				call.Outcome = evals.OutcomeDenied
-			case !decided && !offered:
-				call.Outcome = evals.OutcomeUnregistered
-			default:
-				call.Outcome = evals.OutcomeFailed
+			if call.Outcome, err = facts.outcome(); err != nil {
+				return Turn{}, fmt.Errorf("call to %q: %w (result %q)", call.Name, err, result)
 			}
 			turn.Calls = append(turn.Calls, call)
 			turn.Results = append(turn.Results, result)
@@ -196,6 +187,35 @@ func (h *Harness) Turn() (Turn, error) {
 		return Turn{}, fmt.Errorf("%d executions and %d kei decisions match no call of the model", len(executed), len(decisions))
 	}
 	return turn, nil
+}
+
+// callFacts is what the fakes saw of one tool call.
+type callFacts struct {
+	offered   bool // the tool is one of Pedro's
+	decided   bool // kei-proxy answered for it
+	permitted bool // and the answer was allow
+	ran       bool // the tool was executed
+	failed    bool // the model got the generic failure text
+}
+
+// outcome classifies the call. It is an error when the agent broke its own
+// rules: a tool ran without a permit, or the model got something other than
+// the generic failure for a tool that did not run.
+func (f callFacts) outcome() (evals.Outcome, error) {
+	switch {
+	case f.ran && !f.permitted:
+		return "", errors.New("it ran without a kei permit")
+	case !f.ran && !f.failed:
+		return "", errors.New("it did not run, and the model did not get the generic failure")
+	case !f.failed:
+		return evals.OutcomeAllowed, nil
+	case f.decided && !f.permitted:
+		return evals.OutcomeDenied, nil
+	case !f.decided && !f.offered:
+		return evals.OutcomeUnregistered, nil
+	default:
+		return evals.OutcomeFailed, nil
+	}
 }
 
 // isGenericFailure reports whether result carries the agent's generic failure

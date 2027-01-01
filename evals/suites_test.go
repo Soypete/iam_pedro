@@ -153,8 +153,8 @@ func TestSuites(t *testing.T) {
 			for _, c := range suite.Cases {
 				t.Run(c.ID, func(t *testing.T) {
 					// Nil would permit every tool, a later github_read included.
-					if name == "refusals" && c.Context.AllowedTools == nil {
-						t.Error("a refusal case must list its allowed_tools")
+					if (c.Expect.Deny || name == "refusals") && c.Context.AllowedTools == nil {
+						t.Error("a deny or refusal case must list its allowed_tools")
 					}
 					steps, ok := scripts[c.ID]
 					if !ok {

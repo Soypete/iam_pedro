@@ -96,6 +96,7 @@ func TestKeiProxy_sendsTrace(t *testing.T) {
 func TestKeiProxy_refuses(t *testing.T) {
 	const (
 		session   = `{"schema":"kei.session/v2","service_principal_name":"pedro-twitch"`
+		tool      = `{"name":"web_search","service":"web","source":"web","operation_class":"read","description":"d","route":{"harness_executor":{"executor":"pedro","registration":"web_search"}}`
 		authorize = `{"schema":"kei.authorize-request/v1","tool":"web_search"`
 	)
 	tests := []struct {
@@ -117,7 +118,11 @@ func TestKeiProxy_refuses(t *testing.T) {
 		{name: "authorize unknown field", method: "POST", path: "/v1/authorize", body: authorize + `,"user":"troll99"}`, session: "live", status: 400, code: "invalid_request"},
 		{name: "authorize in an unknown session", method: "POST", path: "/v1/authorize", body: authorize + `}`, session: "other", status: 404, code: "session_not_found"},
 		{name: "authorize without a session", method: "POST", path: "/v1/authorize", body: authorize + `}`, status: 404, code: "session_not_found"},
-		{name: "manifest schema", method: "POST", path: "/v1/tools:register", body: `{"schema":"kei.tool-manifest/v3","tools":[{"name":"web_search"}]}`, status: 400, code: "invalid_request"},
+		{name: "manifest", method: "POST", path: "/v1/tools:register", body: `{"schema":"kei.tool-manifest/v4","tools":[` + tool + `}]}`, status: 200},
+		{name: "manifest schema", method: "POST", path: "/v1/tools:register", body: `{"schema":"kei.tool-manifest/v3","tools":[` + tool + `}]}`, status: 400, code: "invalid_request"},
+		{name: "manifest unknown field", method: "POST", path: "/v1/tools:register", body: `{"schema":"kei.tool-manifest/v4","extra":1,"tools":[` + tool + `}]}`, status: 400, code: "invalid_request"},
+		{name: "manifest tool unknown field", method: "POST", path: "/v1/tools:register", body: `{"schema":"kei.tool-manifest/v4","tools":[` + tool + `,"extra":1}]}`, status: 400, code: "invalid_request"},
+		{name: "empty manifest", method: "POST", path: "/v1/tools:register", body: `{"schema":"kei.tool-manifest/v4","tools":[]}`, status: 400, code: "invalid_request"},
 		{name: "wrong token", method: "PUT", path: "/v1/session", body: session + `}`, token: "other", status: 401, code: "invalid_runtime_token"},
 	}
 	p := startKeiProxy(t, "http://model.invalid", nil)

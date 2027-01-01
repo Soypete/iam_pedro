@@ -97,14 +97,14 @@ func (p *keiProxy) agentConfig(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (p *keiProxy) register(w http.ResponseWriter, r *http.Request) {
-	var manifest struct {
-		Schema string `json:"schema"`
-		Tools  []struct {
-			Name string `json:"name"`
-		} `json:"tools"`
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		refuse(w, http.StatusBadRequest, runtimesocket.InvalidRequest)
+		return
 	}
-	err := json.NewDecoder(r.Body).Decode(&manifest)
-	if err != nil || manifest.Schema != toolspec.ManifestSchemaV4 || len(manifest.Tools) == 0 {
+	// The SDK's own parser: v4 only, unknown fields rejected.
+	manifest, err := toolspec.ParseManifestV4(data)
+	if err != nil || len(manifest.Tools) == 0 {
 		refuse(w, http.StatusBadRequest, runtimesocket.InvalidRequest)
 		return
 	}
