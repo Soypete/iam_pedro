@@ -31,12 +31,12 @@ var (
 	ToolRegistrationSuccessCount = expvar.NewInt("tool_registration_success_count")
 	ToolRegistrationFailCount    = expvar.NewInt("tool_registration_fail_count")
 	// Kei model profile: successful and failed reads (startup and
-	// re-reads), startups that used MODEL and LLAMA_CPP_PATH instead, and
-	// model changes while running.
+	// re-reads), model changes while running, and a gauge that is 1 while
+	// chat is paused because no profile is active.
 	ModelProfileRefreshCount     = expvar.NewInt("model_profile_refresh_count")
 	ModelProfileRefreshFailCount = expvar.NewInt("model_profile_refresh_fail_count")
-	ModelEnvFallbackCount        = expvar.NewInt("model_env_fallback_count")
 	ModelSwapCount               = expvar.NewInt("model_swap_count")
+	ChatPausedNoActiveProfile    = expvar.NewInt("chat_paused_no_active_profile")
 
 	// Moderation metrics (expvar)
 	ModActionTotal    = expvar.NewInt("mod_action_total")
@@ -106,7 +106,7 @@ func SetupServer() *Server {
 	ToolRegistrationFailCount.Set(0)
 	ModelProfileRefreshCount.Set(0)
 	ModelProfileRefreshFailCount.Set(0)
-	ModelEnvFallbackCount.Set(0)
+	ChatPausedNoActiveProfile.Set(0)
 	ModelSwapCount.Set(0)
 
 	reg := prometheus.NewRegistry()
@@ -137,9 +137,9 @@ func SetupServer() *Server {
 				"tool_registration_success_count":  prometheus.NewDesc("tool_registration_success_count", "number of tool manifest registrations kei-proxy accepted", nil, nil),
 				"tool_registration_fail_count":     prometheus.NewDesc("tool_registration_fail_count", "number of failed tool manifest registration attempts", nil, nil),
 				"model_profile_refresh_count":      prometheus.NewDesc("model_profile_refresh_count", "number of successful kei model profile reads, including the one at startup", nil, nil),
-				"model_profile_refresh_fail_count": prometheus.NewDesc("model_profile_refresh_fail_count", "number of failed kei model profile reads, including the one at startup: kei-proxy unreachable or the profile unusable", nil, nil),
+				"model_profile_refresh_fail_count": prometheus.NewDesc("model_profile_refresh_fail_count", "number of failed kei model profile reads, including the one at startup: kei-proxy unreachable or no usable profile", nil, nil),
 				"model_swap_count":                 prometheus.NewDesc("model_swap_count", "number of times the chat model changed while running", nil, nil),
-				"model_env_fallback_count":         prometheus.NewDesc("model_env_fallback_count", "number of startups that took the model from the environment instead of the kei model profile", nil, nil),
+				"chat_paused_no_active_profile":    prometheus.NewDesc("chat_paused_no_active_profile", "1 while chat is paused because no kei model profile is active, else 0", nil, nil),
 			},
 		),
 		// Register moderation metrics

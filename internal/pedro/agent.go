@@ -105,17 +105,10 @@ const DefaultTurnTimeout = 30 * time.Second
 
 // Config configures an Agent.
 type Config struct {
-	// ModelEndpoint is the base URL of an OpenAI-compatible endpoint
-	// (LLAMA_CPP_PATH). With ModelName it is the fallback for the Kei model
-	// profile; both are required unless the profile is usable at startup or
-	// Backend is set.
-	ModelEndpoint string
-	// ModelName is the model loaded on ModelEndpoint.
-	ModelName string
 	// SocketPath is the kei-proxy runtime socket. Empty means the
-	// KEI_RUNTIME_SOCKET_PATH environment variable. When a socket is
-	// configured, New takes the model from the agent's Kei model profile
-	// first; see WatchModel.
+	// KEI_RUNTIME_SOCKET_PATH environment variable. Required unless Backend
+	// is set: the model comes only from the agent's Kei model profile, read
+	// over this socket.
 	SocketPath string
 	// ServicePrincipal is the name of the Kei service principal Pedro runs
 	// as. Empty means the KEI_SERVICE_PRINCIPAL_NAME environment variable.
@@ -177,6 +170,9 @@ type Config struct {
 	// ToolRegistrar, when set, receives the SpecTool manifest instead of
 	// the kei-proxy runtime socket. Intended for tests.
 	ToolRegistrar toolsync.Registrar
+
+	// modelRetryWait replaces modelStartRetryWait in tests.
+	modelRetryWait time.Duration
 }
 
 // Agent is Pedro's agent stack: a backend, an inference executor, and an
@@ -184,8 +180,8 @@ type Config struct {
 type Agent struct {
 	// active is the model the next turn uses; see model.go.
 	active       atomic.Pointer[activeModel]
-	profile      modelSource // nil without a kei-proxy socket
-	buildModel   func(modelConfig, string) (*activeModel, error)
+	socket       *runtimesocket.Client                   // the model profile is read over it
+	buildModel   func(modelConfig) (*activeModel, error) // nil with an injected Backend
 	modelRecheck chan struct{}
 
 	reasoning   *reasoning.Adapter
@@ -203,11 +199,12 @@ type Agent struct {
 	maxBackoff      time.Duration
 }
 
-// New builds an Agent from cfg. The model comes from the agent's Kei model
-// profile when a kei-proxy socket is configured and the profile is usable,
-// else from ModelEndpoint and ModelName; WatchModel keeps it current. When
-// Kei (kei-proxy) is unreachable, every tool call is denied but Chat still
-// works without tools. New does not register the SpecTool manifest with
+// New builds an Agent from cfg. The model comes only from the agent's Kei
+// model profile; WatchModel keeps it current. New reads the profile, with a
+// few short retries, and fails when there is no kei-proxy socket
+// (ErrNoModelSocket), no active profile (ErrNoActiveProfile) or the read
+// keeps failing. When kei-proxy becomes unreachable later, every tool call
+// is denied but Chat still works without tools. New does not register the SpecTool manifest with
 // kei-proxy: the caller does that with RegisterTools, and until it succeeds
 // Kei denies those tools as unregistered.
 func New(cfg Config, opts ...Option) (*Agent, error) {
@@ -366,28 +363,24 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 	if cfg.Backend != nil {
 		agent.active.Store(&activeModel{
 			config: modelConfig{Model: cfg.Backend.ModelName()},
-			source: "injected",
 			exec:   newExecutor(cfg.Backend),
 		})
 		return agent, nil
 	}
 
-	agent.buildModel = func(mc modelConfig, source string) (*activeModel, error) {
+	agent.buildModel = func(mc modelConfig) (*activeModel, error) {
 		backend, err := llm.NewBackend(llm.Config{BaseURL: mc.Endpoint, Model: mc.Model})
 		if err != nil {
 			return nil, fmt.Errorf("pedro: create llm backend: %w", err)
 		}
-		return &activeModel{config: mc, source: source, exec: newExecutor(backend)}, nil
+		return &activeModel{config: mc, exec: newExecutor(backend)}, nil
 	}
-	if socket != nil {
-		agent.profile = keiModelSource{Reader: socket}
-	}
-	env := envModelSource{Model: cfg.ModelName, Endpoint: cfg.ModelEndpoint}
-	startConfig, startSource, err := startupModel(context.Background(), agent.profile, env, cfg.Logger)
+	agent.socket = socket
+	startConfig, err := startupModel(context.Background(), socket, positiveOr(cfg.modelRetryWait, modelStartRetryWait), cfg.Logger)
 	if err != nil {
 		return nil, err
 	}
-	active, err := agent.buildModel(startConfig, startSource)
+	active, err := agent.buildModel(startConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -443,8 +436,16 @@ type ChatRequest struct {
 
 // Chat runs the inference loop for one turn and returns the model's final
 // reply with reasoning stripped, so reasoning never reaches chat. One turn
-// is bounded by the agent's TurnTimeout.
+// is bounded by the agent's TurnTimeout. While there is no active Kei model
+// profile it returns ErrChatPaused and calls no model.
 func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
+	// Loaded once: a model change applies from the next turn, never mid-turn.
+	model := a.active.Load()
+	if model.paused {
+		a.requestModelRecheck() // resume sooner than the next interval
+		return "", ErrChatPaused
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, a.turnTimeout)
 	defer cancel()
 
@@ -467,8 +468,6 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 		Metadata:  metadata,
 	}
 
-	// Loaded once: a model swap applies from the next turn, never mid-turn.
-	model := a.active.Load()
 	result, err := model.exec.Execute(ctx, executor.ExecuteRequest{
 		SystemPrompt: req.SystemPrompt,
 		UserMessage:  req.UserMessage,

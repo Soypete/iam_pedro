@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +32,8 @@ type fakeProxy struct {
 	status int
 	body   string
 	reads  int
+	// failFirst is how many reads answer 503 first; set it before use.
+	failFirst int
 }
 
 func (p *fakeProxy) set(status int, body string) {
@@ -53,6 +56,9 @@ func (p *fakeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	p.reads++
 	status, body := p.status, p.body
+	if p.reads <= p.failFirst {
+		status, body = http.StatusServiceUnavailable, `{}`
+	}
 	p.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -104,6 +110,7 @@ func activeProfile(model, endpoint string) map[string]any {
 type fakeLLM struct {
 	*httptest.Server
 	entered chan struct{}
+	calls   atomic.Int64
 }
 
 func startFakeLLM(t *testing.T, name string, gate chan struct{}) *fakeLLM {
@@ -113,6 +120,7 @@ func startFakeLLM(t *testing.T, name string, gate chan struct{}) *fakeLLM {
 		var req struct {
 			Model string `json:"model"`
 		}
+		f.calls.Add(1)
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if gate != nil {
 			f.entered <- struct{}{}
@@ -127,14 +135,12 @@ func startFakeLLM(t *testing.T, name string, gate chan struct{}) *fakeLLM {
 	return f
 }
 
-func newModelAgent(t *testing.T, socketPath, endpoint string, logs io.Writer) *Agent {
+func newModelAgent(t *testing.T, socketPath string, logs io.Writer) *Agent {
 	t.Helper()
 	agent, err := New(Config{
-		ModelEndpoint: endpoint,
-		ModelName:     "env-model",
-		SocketPath:    socketPath,
-		KeiClient:     allowClient(),
-		Logger:        slog.New(slog.NewTextHandler(logs, nil)),
+		SocketPath: socketPath,
+		KeiClient:  allowClient(),
+		Logger:     slog.New(slog.NewTextHandler(logs, nil)),
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -159,6 +165,36 @@ func watchModel(t *testing.T, agent *Agent, interval time.Duration) {
 	t.Cleanup(func() { cancel(); <-done })
 }
 
+// startWatch runs WatchModel with a short interval. The returned func waits
+// until n more reads have started, so the n-1 before them are handled.
+func startWatch(t *testing.T, agent *Agent, proxy *fakeProxy) func(n int) {
+	t.Helper()
+	watchModel(t, agent, 5*time.Millisecond)
+	return func(n int) {
+		t.Helper()
+		start := proxy.readCount()
+		eventually(t, "profile re-reads", func() bool { return proxy.readCount() >= start+n })
+	}
+}
+
+// syncBuffer is a bytes.Buffer that is safe for concurrent use.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -170,93 +206,103 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-func TestNew_modelSource(t *testing.T) {
+func TestNew_modelProfile(t *testing.T) {
+	llmServer := startFakeLLM(t, "kei", nil)
+	for _, endpoint := range []string{llmServer.URL, llmServer.URL + "/v1/"} {
+		proxy := startFakeProxy(t, agentConfigBody(t, activeProfile("kei-model", endpoint)))
+		before := metrics.ModelProfileRefreshCount.Value()
+		agent := newModelAgent(t, proxy.path, io.Discard)
+		if got := chat(t, agent); got != "kei/kei-model" {
+			t.Errorf("endpoint %q: reply = %q, want kei/kei-model", endpoint, got)
+		}
+		if got := metrics.ModelProfileRefreshCount.Value() - before; got != 1 {
+			t.Errorf("refresh count rose by %d, want 1", got)
+		}
+	}
+}
+
+func TestNew_failsWithoutProfile(t *testing.T) {
+	// The env values must never be used for chat.
+	t.Setenv("MODEL", "env-model")
+	t.Setenv("LLAMA_CPP_PATH", "http://127.0.0.1:1")
 	t.Setenv(runtimesocket.SocketPathEnv, "")
-	envLLM := startFakeLLM(t, "env", nil)
-	keiLLM := startFakeLLM(t, "kei", nil)
 	with := func(key string, value any) map[string]any {
-		p := activeProfile("kei-model", keiLLM.URL)
+		p := activeProfile("kei-model", "http://llm.example:8000")
 		p[key] = value
 		return p
 	}
-	secretURL := strings.Replace(keiLLM.URL, "http://", "http://user:hunter2@", 1)
-
 	tests := []struct {
-		name    string
-		noProxy bool
-		socket  string // used with noProxy
-		status  int
-		profile map[string]any
-		want    string
-		source  string
+		name      string
+		socket    string // used when noProxy
+		noProxy   bool
+		status    int
+		profile   map[string]any
+		wantIs    error
+		wantText  string
+		wantReads int
 	}{
-		{name: "active profile", profile: activeProfile("kei-model", keiLLM.URL), want: "kei/kei-model", source: "kei_model_profile"},
-		{name: "active profile with v1", profile: activeProfile("kei-model", keiLLM.URL+"/v1/"), want: "kei/kei-model", source: "kei_model_profile"},
-		{name: "no socket", noProxy: true, want: "env/env-model", source: "env"},
-		{name: "unreachable", noProxy: true, socket: "./does-not-exist.sock", want: "env/env-model", source: "env"},
-		{name: "unassigned", want: "env/env-model", source: "env"},
-		{name: "inactive", profile: with("status", "disabled"), want: "env/env-model", source: "env"},
-		{name: "no model", profile: with("model", ""), want: "env/env-model", source: "env"},
-		{name: "no endpoint", profile: with("endpoint", ""), want: "env/env-model", source: "env"},
-		{name: "endpoint without scheme", profile: with("endpoint", "llm:8000"), want: "env/env-model", source: "env"},
-		{name: "endpoint with credentials", profile: with("endpoint", secretURL), want: "env/env-model", source: "env"},
-		{name: "proxy has no bundle", status: http.StatusServiceUnavailable, want: "env/env-model", source: "env"},
+		{name: "no socket", noProxy: true, wantIs: ErrNoModelSocket, wantText: "KEI_RUNTIME_SOCKET_PATH"},
+		{name: "unreachable", noProxy: true, socket: "./does-not-exist.sock", wantText: "proxy_unavailable"},
+		{name: "proxy has no bundle", status: http.StatusServiceUnavailable, wantText: "proxy_error", wantReads: modelStartAttempts},
+		{name: "unassigned", wantIs: ErrNoActiveProfile, wantText: "none is assigned", wantReads: 1},
+		{name: "inactive", profile: with("status", "disabled"), wantIs: ErrNoActiveProfile, wantText: `status "disabled"`, wantReads: 1},
+		{name: "no model", profile: with("model", ""), wantText: "names no model", wantReads: modelStartAttempts},
+		{name: "no endpoint", profile: with("endpoint", ""), wantText: "not a plain http(s) URL", wantReads: modelStartAttempts},
+		{name: "endpoint without scheme", profile: with("endpoint", "llm:8000"), wantText: "not a plain http(s) URL", wantReads: modelStartAttempts},
+		{name: "endpoint with credentials", profile: with("endpoint", "http://user:hunter2@llm.example"), wantText: "not a plain http(s) URL", wantReads: modelStartAttempts},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			socket := tt.socket
+			socket, reads := tt.socket, func() int { return 0 }
 			if !tt.noProxy {
 				proxy := startFakeProxy(t, agentConfigBody(t, tt.profile))
 				if tt.status != 0 {
 					proxy.set(tt.status, `{"error":{"code":"agent_config_unavailable"}}`)
 				}
-				socket = proxy.path
+				socket, reads = proxy.path, proxy.readCount
 			}
-			refreshes, fallbacks := metrics.ModelProfileRefreshCount.Value(), metrics.ModelEnvFallbackCount.Value()
-			failures := metrics.ModelProfileRefreshFailCount.Value()
+			t.Setenv("KEI_RUNTIME_TOKEN", "test-runtime-token")
 			var logs bytes.Buffer
-			agent := newModelAgent(t, socket, envLLM.URL, &logs)
-
-			if got := chat(t, agent); got != tt.want {
-				t.Errorf("reply = %q, want %q", got, tt.want)
+			_, err := New(Config{
+				SocketPath:     socket,
+				KeiClient:      allowClient(),
+				Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
+				modelRetryWait: time.Millisecond,
+			})
+			if err == nil {
+				t.Fatal("New() error = nil, want an error")
 			}
-			if !strings.Contains(logs.String(), "source="+tt.source) {
-				t.Errorf("logs do not name source %q: %s", tt.source, logs.String())
+			if tt.wantIs != nil && !errors.Is(err, tt.wantIs) {
+				t.Errorf("New() error = %v, want %v", err, tt.wantIs)
+			}
+			if !strings.Contains(err.Error(), tt.wantText) {
+				t.Errorf("New() error = %v, want it to say %q", err, tt.wantText)
+			}
+			if got := reads(); got != tt.wantReads {
+				t.Errorf("profile reads = %d, want %d", got, tt.wantReads)
 			}
 			for _, secret := range []string{"test-runtime-token", "hunter2"} {
-				if strings.Contains(logs.String(), secret) {
-					t.Errorf("logs contain %q: %s", secret, logs.String())
+				if strings.Contains(logs.String()+err.Error(), secret) {
+					t.Errorf("logs or error contain %q: %s %v", secret, logs.String(), err)
 				}
-			}
-			wantRefresh, wantFallback := int64(0), int64(1)
-			if tt.source != "env" {
-				wantRefresh, wantFallback = 1, 0
-			}
-			wantFail := wantFallback
-			if socket == "" { // nothing to read
-				wantFail = 0
-			}
-			if got := metrics.ModelProfileRefreshFailCount.Value() - failures; got != wantFail {
-				t.Errorf("refresh fail count rose by %d, want %d", got, wantFail)
-			}
-			if got := metrics.ModelProfileRefreshCount.Value() - refreshes; got != wantRefresh {
-				t.Errorf("refresh count rose by %d, want %d", got, wantRefresh)
-			}
-			if got := metrics.ModelEnvFallbackCount.Value() - fallbacks; got != wantFallback {
-				t.Errorf("fallback count rose by %d, want %d", got, wantFallback)
 			}
 		})
 	}
 }
 
-func TestNew_profileNeedsNoEnvModel(t *testing.T) {
-	proxy := startFakeProxy(t, agentConfigBody(t, activeProfile("kei-model", "http://llm.example:8000")))
-	agent, err := New(Config{SocketPath: proxy.path, KeiClient: allowClient()})
+func TestNew_retriesUntilProxyIsReady(t *testing.T) {
+	proxy := startFakeProxy(t, agentConfigBody(t, activeProfile("kei-model", "http://llm.example")))
+	proxy.failFirst = 1
+	before := metrics.ModelProfileRefreshFailCount.Value()
+	agent, err := New(Config{SocketPath: proxy.path, KeiClient: allowClient(), modelRetryWait: time.Millisecond})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
 	if got := agent.ModelName(); got != "kei-model" {
 		t.Errorf("ModelName() = %q, want kei-model", got)
+	}
+	if got := metrics.ModelProfileRefreshFailCount.Value() - before; got != 1 {
+		t.Errorf("fail count rose by %d, want 1", got)
 	}
 }
 
@@ -265,7 +311,7 @@ func TestWatchModel_swapAppliesToTheNextTurn(t *testing.T) {
 	oldLLM := startFakeLLM(t, "old", gate)
 	newLLM := startFakeLLM(t, "new", nil)
 	proxy := startFakeProxy(t, agentConfigBody(t, activeProfile("model-1", oldLLM.URL)))
-	agent := newModelAgent(t, proxy.path, "http://127.0.0.1:1", io.Discard)
+	agent := newModelAgent(t, proxy.path, io.Discard)
 	watchModel(t, agent, 5*time.Millisecond)
 
 	inFlight := make(chan string, 1)
@@ -289,27 +335,13 @@ func TestWatchModel_swapAppliesToTheNextTurn(t *testing.T) {
 	}
 }
 
-func TestWatchModel_envStartMovesToProfile(t *testing.T) {
-	envLLM := startFakeLLM(t, "env", nil)
-	keiLLM := startFakeLLM(t, "kei", nil)
-	proxy := startFakeProxy(t, agentConfigBody(t, nil))
-	agent := newModelAgent(t, proxy.path, envLLM.URL, io.Discard)
-	watchModel(t, agent, 5*time.Millisecond)
-
-	proxy.set(http.StatusOK, agentConfigBody(t, activeProfile("kei-model", keiLLM.URL)))
-	eventually(t, "the profile", func() bool { return agent.ModelName() == "kei-model" })
-	if got := chat(t, agent); got != "kei/kei-model" {
-		t.Errorf("reply = %q, want kei/kei-model", got)
-	}
-}
-
 func TestWatchModel_backendUnavailableRereadsNow(t *testing.T) {
 	down := startFakeLLM(t, "down", nil)
 	downURL := down.URL
 	down.Close()
 	newLLM := startFakeLLM(t, "new", nil)
 	proxy := startFakeProxy(t, agentConfigBody(t, activeProfile("model-1", downURL)))
-	agent := newModelAgent(t, proxy.path, "http://127.0.0.1:1", io.Discard)
+	agent := newModelAgent(t, proxy.path, io.Discard)
 	watchModel(t, agent, time.Hour)
 	proxy.set(http.StatusOK, agentConfigBody(t, activeProfile("model-2", newLLM.URL)))
 
@@ -320,14 +352,6 @@ func TestWatchModel_backendUnavailableRereadsNow(t *testing.T) {
 	eventually(t, "the model swap", func() bool { return agent.ModelName() == "model-2" })
 	if got := chat(t, agent); got != "new/model-2" {
 		t.Errorf("reply = %q, want new/model-2", got)
-	}
-}
-
-func TestNew_bothSourcesFailKeepsKeiReason(t *testing.T) {
-	proxy := startFakeProxy(t, agentConfigBody(t, nil))
-	_, err := New(Config{SocketPath: proxy.path, KeiClient: allowClient()})
-	if err == nil || !strings.Contains(err.Error(), "LLAMA_CPP_PATH") || !errors.Is(err, errNoModelProfile) {
-		t.Fatalf("New() error = %v, want the missing env value and errNoModelProfile", err)
 	}
 }
 
@@ -347,7 +371,7 @@ func TestWatchModel_limitsRechecks(t *testing.T) {
 	downURL := down.URL
 	down.Close()
 	proxy := startFakeProxy(t, agentConfigBody(t, activeProfile("model-1", downURL)))
-	agent := newModelAgent(t, proxy.path, "http://127.0.0.1:1", io.Discard)
+	agent := newModelAgent(t, proxy.path, io.Discard)
 	before := proxy.readCount()
 	watchModel(t, agent, time.Hour)
 
@@ -365,8 +389,7 @@ func TestWatchModel_limitsRechecks(t *testing.T) {
 }
 
 func TestWatchModel_failedRefreshKeepsLastGood(t *testing.T) {
-	inactive := activeProfile("model-2", "http://llm.example")
-	inactive["status"] = "disabled"
+	incomplete := activeProfile("model-2", "")
 	tests := []struct {
 		name   string
 		status int
@@ -374,19 +397,16 @@ func TestWatchModel_failedRefreshKeepsLastGood(t *testing.T) {
 	}{
 		{name: "proxy error", status: http.StatusServiceUnavailable, body: `{"error":{"code":"agent_config_unavailable"}}`},
 		{name: "malformed", status: http.StatusOK, body: `nope`},
-		{name: "unassigned", status: http.StatusOK, body: agentConfigBody(t, nil)},
-		{name: "inactive", status: http.StatusOK, body: agentConfigBody(t, inactive)},
+		{name: "incomplete", status: http.StatusOK, body: agentConfigBody(t, incomplete)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			keiLLM := startFakeLLM(t, "kei", nil)
 			proxy := startFakeProxy(t, agentConfigBody(t, activeProfile("model-1", keiLLM.URL)))
-			agent := newModelAgent(t, proxy.path, "http://127.0.0.1:1", io.Discard)
+			agent := newModelAgent(t, proxy.path, io.Discard)
 			proxy.set(tt.status, tt.body)
-			before := proxy.readCount()
-			watchModel(t, agent, 5*time.Millisecond)
-			// The third read starts only after two failed ones are handled.
-			eventually(t, "failed re-reads", func() bool { return proxy.readCount() >= before+3 })
+			waitForReads := startWatch(t, agent, proxy)
+			waitForReads(3)
 			if got := chat(t, agent); got != "kei/model-1" {
 				t.Errorf("reply = %q, want kei/model-1", got)
 			}
@@ -394,15 +414,91 @@ func TestWatchModel_failedRefreshKeepsLastGood(t *testing.T) {
 	}
 }
 
-func TestWatchModel_withoutSocketReturns(t *testing.T) {
-	t.Setenv(runtimesocket.SocketPathEnv, "")
-	agent := newModelAgent(t, "", "http://127.0.0.1:1", io.Discard)
+func TestWatchModel_pausesWithoutActiveProfile(t *testing.T) {
+	inactive := activeProfile("model-1", "http://llm.example")
+	inactive["status"] = "disabled"
+	tests := []struct {
+		name    string
+		profile map[string]any
+	}{
+		{name: "unassigned"},
+		{name: "inactive", profile: inactive},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keiLLM := startFakeLLM(t, "kei", nil)
+			active := agentConfigBody(t, activeProfile("model-1", keiLLM.URL))
+			proxy := startFakeProxy(t, active)
+			logs := &syncBuffer{}
+			agent := newModelAgent(t, proxy.path, logs)
+			waitForReads := startWatch(t, agent, proxy)
+			chat(t, agent)
+			calls := keiLLM.calls.Load()
+
+			proxy.set(http.StatusOK, agentConfigBody(t, tt.profile))
+			waitForReads(4) // several re-reads in the same state
+			_, err := agent.Chat(context.Background(), ChatRequest{SystemPrompt: "you are pedro", UserMessage: "viewer: hi"})
+			if !errors.Is(err, ErrChatPaused) {
+				t.Fatalf("Chat() error = %v, want ErrChatPaused", err)
+			}
+			if got := keiLLM.calls.Load(); got != calls {
+				t.Errorf("model called %d times while paused, want 0", got-calls)
+			}
+			if got := metrics.ChatPausedNoActiveProfile.Value(); got != 1 {
+				t.Errorf("paused gauge = %d, want 1", got)
+			}
+
+			// A failed read does not resume chat.
+			proxy.set(http.StatusServiceUnavailable, `{}`)
+			waitForReads(3)
+			if _, err := agent.Chat(context.Background(), ChatRequest{UserMessage: "viewer: hi"}); !errors.Is(err, ErrChatPaused) {
+				t.Fatalf("Chat() error = %v, want ErrChatPaused", err)
+			}
+
+			proxy.set(http.StatusOK, active)
+			waitForReads(3)
+			if got := chat(t, agent); got != "kei/model-1" {
+				t.Errorf("reply after resume = %q, want kei/model-1", got)
+			}
+			if got := metrics.ChatPausedNoActiveProfile.Value(); got != 0 {
+				t.Errorf("paused gauge = %d, want 0", got)
+			}
+			for _, line := range []string{"chat paused until", "chat resumed"} {
+				if got := strings.Count(logs.String(), line); got != 1 {
+					t.Errorf("%q logged %d times, want 1", line, got)
+				}
+			}
+		})
+	}
+}
+
+func TestWatchModel_pausedTurnRereadsNow(t *testing.T) {
+	keiLLM := startFakeLLM(t, "kei", nil)
+	proxy := startFakeProxy(t, agentConfigBody(t, activeProfile("model-1", keiLLM.URL)))
+	agent := newModelAgent(t, proxy.path, io.Discard)
+	proxy.set(http.StatusOK, agentConfigBody(t, nil))
+	agent.refreshModel(context.Background())
+	t.Cleanup(func() { metrics.ChatPausedNoActiveProfile.Set(0) })
+	proxy.set(http.StatusOK, agentConfigBody(t, activeProfile("model-2", keiLLM.URL)))
+	watchModel(t, agent, time.Hour)
+
+	if _, err := agent.Chat(context.Background(), ChatRequest{UserMessage: "viewer: hi"}); !errors.Is(err, ErrChatPaused) {
+		t.Fatalf("Chat() error = %v, want ErrChatPaused", err)
+	}
+	eventually(t, "the new profile", func() bool { return agent.ModelName() == "model-2" })
+	if got := chat(t, agent); got != "kei/model-2" {
+		t.Errorf("reply = %q, want kei/model-2", got)
+	}
+}
+
+func TestWatchModel_injectedBackendReturns(t *testing.T) {
+	agent, _ := newTestAgent(t, &scriptedBackend{}, allowClient(), &fakeTool{name: "web_search"})
 	done := make(chan struct{})
 	go func() { defer close(done); agent.WatchModel(context.Background(), time.Millisecond) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("WatchModel() did not return without a socket")
+		t.Fatal("WatchModel() did not return with an injected backend")
 	}
 }
 
@@ -429,8 +525,8 @@ func TestLoggableEndpoint(t *testing.T) {
 		{"http://bad host\x7f", "(unparseable)"},
 	}
 	for _, tt := range tests {
-		if got := LoggableEndpoint(tt.in); got != tt.want {
-			t.Errorf("LoggableEndpoint(%q) = %q, want %q", tt.in, got, tt.want)
+		if got := loggableEndpoint(tt.in); got != tt.want {
+			t.Errorf("loggableEndpoint(%q) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 }

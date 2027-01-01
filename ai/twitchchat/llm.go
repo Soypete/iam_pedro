@@ -41,11 +41,12 @@ func (c *Client) snapshotHistory() []llm.Message {
 }
 
 // SingleMessageResponse is a response from the LLM model to a single
-// message, with the rolling chat history as context. It has three
+// message, with the rolling chat history as context. It has four
 // outcomes: a normal reply (or a short apology for a turn failure, a
 // backend outage, or an empty response) with a nil error; the raw
 // context.Canceled error when the context is canceled during shutdown;
-// or an infrastructure error for anything else.
+// ai.ErrChatPaused, with no model called, while there is no active Kei model
+// profile; or an infrastructure error for anything else.
 func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMessage, messageID uuid.UUID) (types.TwitchMessage, error) {
 	c.logger.Debug("processing single message response", "messageID", messageID)
 
@@ -74,6 +75,10 @@ func (c *Client) SingleMessageResponse(ctx context.Context, msg types.TwitchMess
 		// nothing and let the caller log it.
 		if errors.Is(err, context.Canceled) {
 			return types.TwitchMessage{}, err
+		}
+		// Paused is a state, not a failure: no apology and no count.
+		if errors.Is(err, pedro.ErrChatPaused) {
+			return types.TwitchMessage{}, fmt.Errorf("%w: %w", ai.ErrChatPaused, err)
 		}
 		// A backend outage is an infrastructure failure (log at Error,
 		// count it as a failed generation), but the viewer still gets an

@@ -120,43 +120,6 @@ func newTestAgent(t *testing.T, backend *scriptedBackend, client evaluator.Clien
 	return agent, auditor
 }
 
-func TestNew_validation(t *testing.T) {
-	tests := []struct {
-		name    string
-		cfg     Config
-		wantErr string
-	}{
-		{
-			name:    "missing endpoint",
-			cfg:     Config{ModelName: "model"},
-			wantErr: "ModelEndpoint is required",
-		},
-		{
-			name:    "missing model",
-			cfg:     Config{ModelEndpoint: "http://localhost:8080"},
-			wantErr: "ModelName is required",
-		},
-		{
-			name: "injected backend skips endpoint validation",
-			cfg:  Config{Backend: &scriptedBackend{}},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := New(tt.cfg)
-			if tt.wantErr == "" {
-				if err != nil {
-					t.Fatalf("New() error = %v, want none", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("New() error = %v, want %q", err, tt.wantErr)
-			}
-		})
-	}
-}
-
 func TestNew_logsKeiClientSelection(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))

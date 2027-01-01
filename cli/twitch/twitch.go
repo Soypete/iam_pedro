@@ -37,7 +37,7 @@ func main() {
 	var githubAllowlistFile string
 	var modelRefreshInterval time.Duration
 
-	flag.StringVar(&model, "model", os.Getenv("MODEL"), "Fallback LLM model, used with LLAMA_CPP_PATH when the Kei model profile is unavailable")
+	flag.StringVar(&model, "model", os.Getenv("MODEL"), "Model for moderation and FAQ, served at LLAMA_CPP_PATH. Chat uses the Kei model profile only")
 	flag.StringVar(&logLevel, "errorLevel", "info", "Log level (debug, info, warn, error)")
 	flag.StringVar(&streamConfig, "streamConfig", "", "Path to stream context config file (e.g., 'configs/streams/golang-nov-2025.yaml')")
 	flag.StringVar(&modConfigPath, "modConfig", "", "Path to moderation config file (e.g., 'configs/moderation.yaml')")
@@ -90,7 +90,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer closeTools()
-	twitchllm, err := twitchchat.SetupWithStreamConfig(llmPath, model, streamConfig, logger,
+	twitchllm, err := twitchchat.SetupWithStreamConfig(streamConfig, logger,
 		pedro.WithTools(chatTools...), pedro.WithChannel(twitchirc.Channel))
 	if err != nil {
 		logger.Error("failed to setup twitch LLM", "error", err.Error())

@@ -1,7 +1,9 @@
 package twitchirc
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"sync"
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Soypete/twitch-llm-bot/ai"
 	"github.com/Soypete/twitch-llm-bot/logging"
 	"github.com/Soypete/twitch-llm-bot/metrics"
 	types "github.com/Soypete/twitch-llm-bot/types"
@@ -447,5 +450,29 @@ func TestSetupTwitchIRC_requiresModelName(t *testing.T) {
 				t.Fatalf("setup = %v, %v, want nil and an error", irc, err)
 			}
 		})
+	}
+}
+
+type pausedChatter struct{}
+
+func (pausedChatter) SingleMessageResponse(context.Context, types.TwitchMessage, uuid.UUID) (types.TwitchMessage, error) {
+	return types.TwitchMessage{}, fmt.Errorf("no profile: %w", ai.ErrChatPaused)
+}
+
+func TestRunChatTurn_pausedSendsAndLogsNothing(t *testing.T) {
+	db := &fakeChatResponseWriter{}
+	var logs bytes.Buffer
+	irc := &IRC{
+		db:        db,
+		llm:       pausedChatter{},
+		modelName: func() string { return "test" },
+		logger:    logging.NewLogger(logging.LogLevel("info"), &logs),
+	}
+	irc.runChatTurn(context.Background(), types.TwitchMessage{Username: "viewer", Text: "hi pedro"})
+	if got := atomic.LoadInt64(&db.insertResponseCalls); got != 0 {
+		t.Errorf("responses stored = %d, want 0", got)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("logs = %q, want none at info and above", logs.String())
 	}
 }

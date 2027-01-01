@@ -24,8 +24,8 @@ type Client struct {
 }
 
 // Setup creates a new twitch chat bot. See SetupWithStreamConfig for opts.
-func Setup(llmPath string, modelName string, logger *logging.Logger, opts ...pedro.Option) (*Client, error) {
-	return SetupWithStreamConfig(llmPath, modelName, "", logger, opts...)
+func Setup(logger *logging.Logger, opts ...pedro.Option) (*Client, error) {
+	return SetupWithStreamConfig("", logger, opts...)
 }
 
 // SetupWithStreamConfig creates a new twitch chat bot with optional stream
@@ -33,27 +33,24 @@ func Setup(llmPath string, modelName string, logger *logging.Logger, opts ...ped
 // pedro.WithTools (cli/twitch passes the template tools from
 // configs/tools). Without WithTools the agent runs with no tools.
 //
-// llmPath and modelName are the fallback: when a kei-proxy runtime socket is
-// configured (KEI_RUNTIME_SOCKET_PATH), the model and endpoint come from the
-// agent's Kei model profile.
-func SetupWithStreamConfig(llmPath string, modelName string, streamConfigPath string, logger *logging.Logger, opts ...pedro.Option) (*Client, error) {
+// The model and endpoint come only from the agent's Kei model profile, read
+// over the kei-proxy runtime socket (KEI_RUNTIME_SOCKET_PATH). Setup fails
+// without one.
+func SetupWithStreamConfig(streamConfigPath string, logger *logging.Logger, opts ...pedro.Option) (*Client, error) {
 	if logger == nil {
 		logger = logging.Default()
 	}
 
-	logger.Info("setting up twitch chat LLM client", "path", pedro.LoggableEndpoint(llmPath), "streamConfig", streamConfigPath)
+	logger.Info("setting up twitch chat LLM client", "streamConfig", streamConfigPath)
 
 	// Kei configuration: the agent resolves Pedro's service principal from
 	// KEI_SERVICE_PRINCIPAL_NAME and uses it for both the kei-proxy socket
 	// session (KEI_RUNTIME_SOCKET_PATH, which a service principal
-	// requires) and the default policy/audit subject. Without a socket the
-	// deprecated kei-proxy subprocess is used; when kei-proxy is
+	// requires) and the default policy/audit subject. When kei-proxy is
 	// unreachable at request time, tool calls are denied and Pedro still
 	// answers chat. The viewer is never the caller.
 	agent, err := pedro.New(pedro.Config{
-		ModelEndpoint: pedro.OpenAIBaseURL(llmPath),
-		ModelName:     modelName,
-		Source:        "twitch",
+		Source: "twitch",
 		// Twitch chat answers must stay fast: one tool round (a web
 		// search) plus the final reply, then stop.
 		MaxIterations: 2,
@@ -106,11 +103,11 @@ func (c *Client) ModelName() string {
 
 // SetupWithMeetupMode is deprecated - use SetupWithStreamConfig instead
 // Kept for backward compatibility
-func SetupWithMeetupMode(llmPath string, modelName string, meetupSlug string, logger *logging.Logger, opts ...pedro.Option) (*Client, error) {
+func SetupWithMeetupMode(meetupSlug string, logger *logging.Logger, opts ...pedro.Option) (*Client, error) {
 	if meetupSlug == "" {
-		return SetupWithStreamConfig(llmPath, modelName, "", logger, opts...)
+		return SetupWithStreamConfig("", logger, opts...)
 	}
 	// Convert slug to path for backward compatibility
 	configPath := fmt.Sprintf("configs/streams/%s.yaml", meetupSlug)
-	return SetupWithStreamConfig(llmPath, modelName, configPath, logger, opts...)
+	return SetupWithStreamConfig(configPath, logger, opts...)
 }
