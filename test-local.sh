@@ -5,6 +5,9 @@
 
 set -e
 
+# Secrets: test them with ${VAR:+set} and pass them to docker as '-e NAME', so
+# no value shows in 'bash -x' output or on the docker command line.
+
 SERVICE=${1:-"discord"}
 
 echo "=== Testing Pedro $SERVICE Bot Locally ==="
@@ -33,7 +36,6 @@ if [ "$SERVICE" = "twitch" ]; then
         exit 1
     fi
 
-    # ${VAR:+set} keeps the token itself out of 'bash -x' output.
     if [ -z "${KEI_RUNTIME_TOKEN:+set}" ]; then
         echo "ERROR: KEI_RUNTIME_TOKEN environment variable not set"
         echo "Export it from your secret manager; do not write it to a file"
@@ -57,12 +59,12 @@ docker build -f cli/$SERVICE/${SERVICE}Bot.Dockerfile -t pedro-$SERVICE-test .
 
 # Run based on service type
 if [ "$SERVICE" = "discord" ]; then
-    if [ -z "$DISCORD_TOKEN" ]; then
+    if [ -z "${DISCORD_TOKEN:+set}" ]; then
         echo "ERROR: DISCORD_TOKEN environment variable not set"
         exit 1
     fi
 
-    if [ -z "$POSTGRES_URL" ]; then
+    if [ -z "${POSTGRES_URL:+set}" ]; then
         echo "ERROR: POSTGRES_URL environment variable not set"
         exit 1
     fi
@@ -71,9 +73,9 @@ if [ "$SERVICE" = "discord" ]; then
     docker run --rm -it \
         --name pedro-discord-test \
         -p 6060:6060 \
-        -e DISCORD_TOKEN="$DISCORD_TOKEN" \
-        -e POSTGRES_URL="$POSTGRES_URL" \
-        -e POSTGRES_VECTOR_URL="${POSTGRES_VECTOR_URL:-}" \
+        -e DISCORD_TOKEN \
+        -e POSTGRES_URL \
+        -e POSTGRES_VECTOR_URL \
         -e LLAMA_CPP_PATH="$LLAMA_CPP_PATH" \
         -e MODEL="$MODEL" \
         -e OPENAI_API_KEY="test" \
@@ -85,19 +87,18 @@ elif [ "$SERVICE" = "twitch" ]; then
         exit 1
     fi
 
-    if [ -z "$TWITCH_SECRET" ]; then
+    if [ -z "${TWITCH_SECRET:+set}" ]; then
         echo "ERROR: TWITCH_SECRET environment variable not set"
         exit 1
     fi
 
-    if [ -z "$POSTGRES_URL" ]; then
+    if [ -z "${POSTGRES_URL:+set}" ]; then
         echo "ERROR: POSTGRES_URL environment variable not set"
         exit 1
     fi
 
     # The socket is mounted at its host path, so the same
-    # KEI_RUNTIME_SOCKET_PATH is right in the container. '-e NAME' without a
-    # value keeps the token off the docker command line.
+    # KEI_RUNTIME_SOCKET_PATH is right in the container.
     echo "Starting Twitch bot..."
     docker run --rm -it \
         --name pedro-twitch-test \
@@ -107,9 +108,9 @@ elif [ "$SERVICE" = "twitch" ]; then
         -e KEI_RUNTIME_SOCKET_PATH \
         -e KEI_RUNTIME_TOKEN \
         -e TWITCH_ID="$TWITCH_ID" \
-        -e TWITCH_SECRET="$TWITCH_SECRET" \
-        -e POSTGRES_URL="$POSTGRES_URL" \
-        -e POSTGRES_VECTOR_URL="${POSTGRES_VECTOR_URL:-}" \
+        -e TWITCH_SECRET \
+        -e POSTGRES_URL \
+        -e POSTGRES_VECTOR_URL \
         -e LLAMA_CPP_PATH="$LLAMA_CPP_PATH" \
         -e MODEL="$MODEL" \
         -e OPENAI_API_KEY="test" \
