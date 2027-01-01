@@ -21,11 +21,11 @@ go build -o bin/keepalive ./cli/keepalive
 # Run Discord bot locally
 go run ./cli/discord -model "your-model-name" -errorLevel debug
 
-# Run Twitch bot locally
-go run ./cli/twitch -model "your-model-name" -errorLevel debug
+# Run Twitch bot locally (needs kei-proxy: KEI_RUNTIME_SOCKET_PATH and KEI_RUNTIME_TOKEN)
+go run ./cli/twitch -errorLevel debug
 
 # Run with stream context (provides Pedro with info about what's happening)
-go run ./cli/twitch -model "your-model-name" -streamConfig "configs/streams/golang-nov-2025.yaml"
+go run ./cli/twitch -streamConfig "configs/streams/golang-nov-2025.yaml"
 ```
 
 ### Testing
@@ -63,18 +63,19 @@ docker build -f cli/discord/discordBot.Dockerfile -t pedro-discord .
 docker build -f cli/twitch/twitchBot.Dockerfile -t pedro-twitch .
 docker build -f cli/keepalive/keepaliveBot.Dockerfile -t pedro-keepalive .
 
-# Run with required environment variables
-docker run -e LLAMA_CPP_PATH="http://127.0.0.1:8080" \
+# Run with required environment variables (mount the kei-proxy socket's directory)
+docker run -v /run/kei-proxy:/run/kei-proxy \
+  -e KEI_RUNTIME_SOCKET_PATH=/run/kei-proxy/runtime.sock -e KEI_RUNTIME_TOKEN="" \
   -e POSTGRES_URL="" -e TWITCH_ID="" -e TWITCH_SECRET="" \
   -e POSTGRES_VECTOR_URL="" pedro-twitch
 
 # Run with stream config (mount configs directory)
 docker run \
   -v $(pwd)/configs:/app/configs:ro \
-  -e LLAMA_CPP_PATH="http://127.0.0.1:8080" \
+  -v /run/kei-proxy:/run/kei-proxy \
+  -e KEI_RUNTIME_SOCKET_PATH=/run/kei-proxy/runtime.sock -e KEI_RUNTIME_TOKEN="" \
   -e POSTGRES_URL="" -e TWITCH_ID="" -e TWITCH_SECRET="" \
   pedro-twitch \
-  -model "your-model" \
   -streamConfig "/app/configs/streams/golang-nov-2025.yaml"
 
 # Run keepalive service (uses prod.env with 1Password)
@@ -174,8 +175,8 @@ Each bot runs as a separate pod in the k3s cluster in production.
 
 ```bash
 # Required for both bots
-LLAMA_CPP_PATH="http://127.0.0.1:8080"  # llama.cpp server endpoint (Twitch chat: fallback, see "Model selection")
-MODEL=""                                 # default for the Twitch bot's -model flag (chat: fallback)
+LLAMA_CPP_PATH="http://127.0.0.1:8080"  # llama.cpp server endpoint (Twitch: moderation and FAQ only)
+MODEL=""                                 # default for the Twitch bot's -model flag (moderation and FAQ only)
 POSTGRES_URL=postgres://...              # Main database connection
 POSTGRES_VECTOR_URL=""                   # Vector database for embeddings
 
@@ -185,7 +186,7 @@ DISCORD_SECRET=...                       # Discord bot token
 # Twitch bot
 TWITCH_ID=...                           # Twitch OAuth client ID
 TWITCH_SECRET=...                       # Twitch OAuth client secret
-KEI_RUNTIME_SOCKET_PATH=...             # kei-proxy socket; enables the Kei model profile
+KEI_RUNTIME_SOCKET_PATH=...             # kei-proxy socket; required, the chat model comes from Kei
 KEI_RUNTIME_TOKEN=...                   # Kei runtime token, sent to kei-proxy only
 KEI_SERVICE_PRINCIPAL_NAME=...          # Pedro's Kei identity (requires the socket)
 ```
@@ -204,21 +205,21 @@ KEI_SERVICE_PRINCIPAL_NAME=...          # Pedro's Kei identity (requires the soc
 Key tables: `twitch_chat`, `bot_response`, `discord_ask_pedro`, `discord_twenty_questions_games`
 
 ### Model selection (Twitch chat)
-- Chat takes its model and endpoint from the agent's Kei model profile, read through the kei-proxy socket (`internal/pedro/model.go`)
-- `-model`/`MODEL` and `LLAMA_CPP_PATH` are the fallback: no socket, kei-proxy unreachable, or a profile that is unassigned, not active or incomplete. Keep them set. The startup log line `pedro: model selected` names the source
-- The profile is re-read every 5 minutes (`-modelRefreshInterval`) and after a turn fails because the backend is unavailable. A change applies from the next turn; a failed re-read keeps the current model
-- Failed turns trigger at most one re-read per 30 seconds
-- Metrics: `model_profile_refresh_count`, `model_profile_refresh_fail_count`, `model_env_fallback_count`, `model_swap_count`
-- The FAQ service and the moderation monitor do not use the profile: they need `MODEL` and `LLAMA_CPP_PATH`, and the bot exits at startup if either is missing while one of them is on
+- Chat takes its model and endpoint only from the agent's Kei model profile, read through the kei-proxy socket (`internal/pedro/model.go`). There is no other source
+- Startup: the bot exits with the reason when there is no socket, the profile is unassigned or not active, or it cannot be read after 3 attempts
+- The profile is re-read every 5 minutes (`-modelRefreshInterval`), and at most once per 30 seconds after a turn that failed because the backend is unavailable or chat is paused. A change applies from the next turn
+- A failed or incomplete re-read changes nothing. When the profile is unassigned or not active, chat is paused: Pedro calls no model and sends no reply until a profile is active again
+- Metrics: `model_profile_refresh_count`, `model_profile_refresh_fail_count`, `model_swap_count`, `chat_paused_no_active_profile` (1 while paused)
+- `MODEL` (or `-model`) and `LLAMA_CPP_PATH` are only for the FAQ service and the moderation monitor, which do not use the profile. The bot exits at startup if either is missing while one of them is on
 
 ### LLM Integration
 - Uses langchain-go, not direct OpenAI API
 - Connects to local llama.cpp server (development) or containerized deployment
 - OpenAI-compatible API pattern via langchain-go:
   1. Set fake `OPENAI_API_KEY` environment variable (required by library)
-  2. Use `LLAMA_CPP_PATH` environment variable for the actual LLM endpoint (Twitch chat: fallback only)
+  2. Use `LLAMA_CPP_PATH` environment variable for the actual LLM endpoint (Twitch: moderation and FAQ only)
   3. The setup functions automatically append `/v1` to the path if needed
-  4. Pass model name via `-model` CLI flag (must match model loaded in llama.cpp; Twitch chat: fallback only)
+  4. Pass model name via `-model` CLI flag (must match model loaded in llama.cpp; Twitch: moderation and FAQ only)
 - Context window management: chat history limited to 10 messages
 - Temperature: 0.7, Max length: 500 characters
 
