@@ -533,8 +533,19 @@ func registrationFromSpec(spec toolspec.ToolSpec) tools.KeiToolRegistration {
 }
 
 // ErrToolsRejected wraps a tool manifest registration error that retrying
-// cannot fix: a manifest that does not encode, or kei-proxy refusing it.
-var ErrToolsRejected = errors.New("pedro: kei-proxy rejected the tool manifest")
+// cannot fix. It covers local failures (a manifest that does not encode,
+// an invalid client configuration) as well as kei-proxy refusing the
+// manifest or the runtime token.
+var ErrToolsRejected = errors.New("pedro: tool manifest cannot be registered")
+
+// permanentProxyCodes are the kei-proxy error codes that retrying cannot
+// fix. The pinned runtimesocket error keeps the daemon code but not the
+// HTTP status, so any other code (an overloaded or still-starting
+// kei-proxy, for example) is retried.
+var permanentProxyCodes = map[string]bool{
+	runtimesocket.InvalidRequest: true, // the manifest was refused as undecodable
+	"invalid_runtime_token":      true,
+}
 
 // RegisterTools sends the SpecTool manifest to kei-proxy, retrying
 // transient failures (kei-proxy unreachable or timing out) with
@@ -575,6 +586,9 @@ func (a *Agent) RegisterTools(ctx context.Context) error {
 		if permanentRegisterError(err) {
 			return fmt.Errorf("%w: %w", ErrToolsRejected, err)
 		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("pedro: tool manifest not registered after %d attempts: %w (last error: %w)", attempt, ctx.Err(), err)
+		}
 		a.logger.Warn("pedro: tool manifest registration failed; Kei denies these tools until it succeeds",
 			"tools", len(a.specs), "attempt", attempt, "retry_in", delay.String(), "error", err.Error())
 		timer := time.NewTimer(delay)
@@ -591,8 +605,8 @@ func (a *Agent) RegisterTools(ctx context.Context) error {
 // permanentRegisterError reports whether retrying err cannot help: the
 // manifest or the client configuration is invalid, kei-proxy did not
 // acknowledge a v4 manifest, the runtime token is missing, or kei-proxy
-// refused the manifest with an error code. A proxy error without a daemon
-// code, an unreachable socket or a timeout is transient.
+// refused it with a code in permanentProxyCodes. Any other proxy error, an
+// unreachable socket or a timeout is transient.
 func permanentRegisterError(err error) bool {
 	for _, perm := range []error{
 		toolsync.ErrInvalidManifest, toolsync.ErrEmptyManifest, toolsync.ErrNotAcknowledged, toolsync.ErrInvalidConfig,
@@ -608,7 +622,7 @@ func permanentRegisterError(err error) bool {
 		case evaluator.ReasonMissingToken:
 			return true
 		case evaluator.ReasonProxyError:
-			return se.Code != ""
+			return permanentProxyCodes[se.Code]
 		}
 	}
 	return false

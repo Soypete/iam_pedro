@@ -9,7 +9,12 @@ public repos `github_read` may read (empty: `github_read` is off).
   `harness_executor` tools (executor `pedro`).
 - `permission` must be `<service>.<noun>.read`, where `<service>` is the
   template's `service`. **It is not sent to Kei yet**: today it only sets the
-  operation class (`read`). How Kei should bind in-process tools, and whether
-  a permission should map to a Kei capability, is an open question for the
-  owner.
+  operation class (`read`). Owner decision (2026-12-31): in Phase 3.6 each
+  tool's permission maps to its own Kei capability/permit. Until then no
+  mapping exists in code.
 - `parameters` must be a closed object schema (`additionalProperties: false`).
+
+`history_search` is on wherever an embeddings server is configured:
+`HISTORY_EMBEDDINGS_URL`, else `EMBEDDINGS_PATH` (owner decision,
+2026-12-31: on by default wherever `EMBEDDINGS_PATH` is set). See
+`cli/twitch/README.md`.

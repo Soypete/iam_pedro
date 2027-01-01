@@ -248,7 +248,9 @@ func TestRegistrationFromSpec_harnessTool(t *testing.T) {
 }
 
 func TestAgent_RegisterTools_permanentErrorsAreNotRetried(t *testing.T) {
-	refused := &runtimesocket.Error{Class: evaluator.ReasonProxyError, Code: "invalid_manifest"}
+	refused := &runtimesocket.Error{Class: evaluator.ReasonProxyError, Code: runtimesocket.InvalidRequest}
+	badToken := &runtimesocket.Error{Class: evaluator.ReasonProxyError, Code: "invalid_runtime_token"}
+	busy := &runtimesocket.Error{Class: evaluator.ReasonProxyError, Code: "agent_config_unavailable"}
 	noCode := &runtimesocket.Error{Class: evaluator.ReasonProxyError}
 	unavailable := &runtimesocket.Error{Class: evaluator.ReasonProxyUnavailable}
 	tests := []struct {
@@ -262,6 +264,8 @@ func TestAgent_RegisterTools_permanentErrorsAreNotRetried(t *testing.T) {
 		{name: "invalid manifest", errs: []error{fmt.Errorf("send: %w", toolsync.ErrInvalidManifest)}, wantRejected: true, wantSends: 1},
 		{name: "missing token", errs: []error{&runtimesocket.Error{Class: evaluator.ReasonMissingToken}}, wantRejected: true, wantSends: 1},
 		{name: "manifest that does not encode is never sent", badSpec: true, wantRejected: true, wantSends: 0},
+		{name: "invalid runtime token", errs: []error{badToken}, wantRejected: true, wantSends: 1},
+		{name: "proxy error with a transient code is retried", errs: []error{busy, busy}, wantSends: 3},
 		{name: "proxy error without a code is retried", errs: []error{noCode}, wantSends: 2},
 		{name: "unreachable kei-proxy is retried", errs: []error{unavailable, unavailable}, wantSends: 3},
 	}

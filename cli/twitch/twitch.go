@@ -52,7 +52,10 @@ func main() {
 	// Initialize logger
 	logger := logging.NewLogger(logging.LogLevel(logLevel), os.Stdout)
 
-	ctx := context.Background()
+	// ctx is cancelled by Shutdown. No signal is registered until IRC and
+	// FAQ setup are done, so Ctrl+C during setup still ends the process.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	stop := make(chan os.Signal, 1)
 	wg := &sync.WaitGroup{}
 
@@ -94,15 +97,12 @@ func main() {
 	}
 	// Register the template tools with kei-proxy in the background; Pedro
 	// chats meanwhile and Kei denies the tools until it succeeds. The
-	// retries stop on shutdown (os.Interrupt, the signal Shutdown waits
-	// for; SIGTERM keeps its default and ends the process).
-	backgroundCtx, stopBackground := signal.NotifyContext(ctx, os.Interrupt)
-	defer stopBackground()
+	// retries stop when Shutdown cancels ctx.
 	go func() {
-		err := twitchllm.RegisterTools(backgroundCtx)
+		err := twitchllm.RegisterTools(ctx)
 		switch {
 		case err == nil:
-		case backgroundCtx.Err() != nil:
+		case ctx.Err() != nil:
 			logger.Info("stopped registering pedro's chat tools: shutting down", "error", err.Error())
 		default:
 			logger.Error("pedro's chat tools are not registered with kei-proxy; Kei will deny them", "error", err.Error())
@@ -110,7 +110,7 @@ func main() {
 	}()
 
 	// Follow the Kei model profile; stops on shutdown like the retries above.
-	go twitchllm.WatchModel(backgroundCtx, modelRefreshInterval)
+	go twitchllm.WatchModel(ctx, modelRefreshInterval)
 
 	// Load moderation config if enabled
 	var modConfig *ai.ModerationConfig
@@ -212,7 +212,7 @@ func main() {
 			return
 		}
 	}()
-	Shutdown(ctx, wg, irc, stop, logger)
+	Shutdown(cancel, wg, irc, stop, logger)
 }
 
 // historyEmbeddingsURL is the OpenAI-compatible base history_search embeds
@@ -311,12 +311,13 @@ func setupFAQService(db *database.Postgres, llmPath, embeddingsPath, embeddingsM
 	return faq.NewService(db.DB(), serviceConfig)
 }
 
-// Shutdown cancels the context and logs a message.
+// Shutdown waits for stop, cancels the main context (ending background
+// work such as tool registration), disconnects and exits.
 // TODO: this needs to be handled with an os signal
-func Shutdown(ctx context.Context, wg *sync.WaitGroup, irc *twitchirc.IRC, stop chan os.Signal, logger *logging.Logger,
+func Shutdown(cancel context.CancelFunc, wg *sync.WaitGroup, irc *twitchirc.IRC, stop chan os.Signal, logger *logging.Logger,
 ) {
 	<-stop
-	ctx.Done()
+	cancel()
 
 	if irc != nil {
 		err := irc.Disconnect()
