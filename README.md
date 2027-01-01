@@ -32,7 +32,7 @@ Optionally export `KEI_SERVICE_PRINCIPAL_NAME`, the name of the Kei service prin
 
 `./test-local.sh twitch` checks both settings, then builds the image and runs it. It also needs `MODEL`, `LLAMA_CPP_PATH`, `TWITCH_ID`, `TWITCH_SECRET` and `POSTGRES_URL`. kei-proxy's state is kept in the `pedro-twitch-test-data` volume.
 
-The container exits at startup if Kei rejects the token, kei-proxy is not ready within 60 seconds (`KEI_PROXY_READY_TIMEOUT`, in whole seconds), or Kei serves no active profile. It also exits if kei-proxy stops later. Exit codes:
+The container exits at startup if Kei rejects the token, kei-proxy has not checked the token and become ready within 60 seconds (`KEI_PROXY_READY_TIMEOUT`, in whole seconds), or Kei serves no active profile. It also exits if kei-proxy stops later. Exit codes:
 
 | Code | Meaning |
 |---|---|

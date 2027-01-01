@@ -102,9 +102,9 @@ exits if either stops. The Deployment must:
 `charts/pedro-bots` change that turns Kei on. The chart without it runs `/app/twitch/twitch`, which this
 image does not have.
 
-kei-proxy has 60 seconds to become ready; `KEI_PROXY_READY_TIMEOUT` (whole seconds) changes that. Exit
-codes are listed in `deploy/kei/entrypoint.sh`. To ship a new kei-proxy, change `kei-proxy.version` and
-`kei-proxy.sha256` in `deploy/kei` in one PR.
+kei-proxy has 60 seconds in total to bootstrap and become ready; `KEI_PROXY_READY_TIMEOUT` (whole seconds)
+changes that. Exit codes are listed in `deploy/kei/entrypoint.sh`. To ship a new kei-proxy, change
+`kei-proxy.version` and `kei-proxy.sha256` in `deploy/kei` in one PR.
 
 Both bots run as pods in a k3s (Kubernetes) cluster. Images are pushed to the ZOT registry
 at `100.81.89.62:5000`. K8s manifests live in the `pedro-ops` repo.

@@ -223,15 +223,16 @@ func newContainer(t *testing.T, args []string, env ...string) *container {
 	writeFile(t, filepath.Join(c.home, "kei-proxy"), fakeKeiProxy, 0o755)
 	writeFile(t, bot, fakeBot, 0o755)
 	source := readFile(t, "entrypoint.sh")
-	if !strings.Contains(source, "set -- /app/twitch") {
-		t.Fatal("entrypoint.sh no longer defaults to /app/twitch")
+	const defaultCmd = "\ndefault_cmd=/app/twitch\n"
+	if strings.Count(source, defaultCmd) != 1 {
+		t.Fatal("entrypoint.sh does not set default_cmd=/app/twitch once")
 	}
-	writeFile(t, script, strings.ReplaceAll(source, "set -- /app/twitch", "set -- "+bot), 0o755)
+	writeFile(t, script, strings.Replace(source, defaultCmd, "\ndefault_cmd="+bot+"\n", 1), 0o755)
 	c.cmd = exec.Command("sh", append([]string{script}, args...)...)
 	c.cmd.Env = append([]string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + c.home,
-		"KEI_PROXY_PATH=" + filepath.Join(c.home, "kei-proxy"),
+		"KEI_PROXY_BIN=" + filepath.Join(c.home, "kei-proxy"),
 		"KEI_RUNTIME_STATE_DIR=" + filepath.Join(c.home, "data", "state"),
 		"KEI_RUNTIME_SOCKET_PATH=" + filepath.Join(c.home, "runtime.sock"),
 		"KEI_RUNTIME_TOKEN=" + fakeToken,
@@ -296,14 +297,18 @@ func TestEntrypointDoesNotStartTheBot(t *testing.T) {
 		{name: "no token", env: "KEI_RUNTIME_TOKEN=", wantErr: "KEI_RUNTIME_TOKEN is not set"},
 		{name: "no control plane URL", env: "KEI_RUNTIME_CONTROL_PLANE_URL=", wantErr: "KEI_RUNTIME_CONTROL_PLANE_URL is not set"},
 		{name: "bootstrap fails", env: "KEI_FAKE_BOOTSTRAP_EXIT=1", wantErr: "runtime bootstrap failed"},
+		{name: "bootstrap hangs", env: "KEI_FAKE_BOOTSTRAP_HANGS=1", wantErr: "bootstrap did not finish in 2s"},
 		{name: "serve exits before it is ready", env: "KEI_FAKE_SERVE_EXIT=0", wantErr: "exited before it was ready"},
-		{name: "serve is never ready", env: "KEI_FAKE_NEVER_READY=1", wantErr: "not ready after 1s", wantEvents: proxyStopped},
-		{name: "the probe hangs", env: "KEI_FAKE_PROBE_HANGS=1", wantErr: "not ready after 1s", wantEvents: proxyStopped},
+		{name: "serve is never ready", env: "KEI_FAKE_NEVER_READY=1", wantErr: "not ready 2s after", wantEvents: proxyStopped},
+		{name: "the probe hangs", env: "KEI_FAKE_PROBE_HANGS=1", wantErr: "not ready 2s after", wantEvents: proxyStopped},
 		{name: "state directory cannot be created", env: "KEI_RUNTIME_STATE_DIR=/dev/null/state", wantErr: "/dev/null/state is not a directory owned by"},
 		{name: "state directory has another owner", env: "KEI_RUNTIME_STATE_DIR=/", wantErr: "/ is not a directory owned by"},
 		{name: "socket directory is missing", env: "KEI_RUNTIME_SOCKET_PATH=/nonexistent/s.sock", wantErr: "/nonexistent is not a directory"},
 		{name: "ready timeout is not a number", env: "KEI_PROXY_READY_TIMEOUT=1m", wantErr: "whole number"},
 		{name: "listener is not on loopback", env: "KEI_PROXY_LISTEN_ADDR=0.0.0.0:8085", wantErr: "must be a loopback address"},
+		{name: "listener has no port", env: "KEI_PROXY_LISTEN_ADDR=localhost:", wantErr: "must end in a port number"},
+		{name: "listener port is not a number", env: "KEI_PROXY_LISTEN_ADDR=127.0.0.1:http", wantErr: "must end in a port number"},
+		{name: "listener is an address only", env: "KEI_PROXY_LISTEN_ADDR=127.0.0.1", wantErr: "must end in a port number"},
 		{name: "listener is on every interface", env: "KEI_PROXY_LISTEN_ADDR=:8085", wantErr: "must be a loopback address"},
 	}
 	for _, tt := range tests {
@@ -312,7 +317,7 @@ func TestEntrypointDoesNotStartTheBot(t *testing.T) {
 				t.Skip("root owns /")
 			}
 			t.Parallel()
-			c := newContainer(t, nil, "KEI_PROXY_READY_TIMEOUT=1", tt.env)
+			c := newContainer(t, nil, "KEI_PROXY_READY_TIMEOUT=2", tt.env)
 			c.start(t)
 			code := c.wait(t)
 			out := c.output.String()
