@@ -32,9 +32,7 @@ func main() {
 	var enableModeration bool
 	var dryRun bool
 	var faqConfig string
-	var toolsDir string
-	var infoDir string
-	var githubAllowlistFile string
+	toolPaths := pedrotools.DefaultChatPaths("")
 	var modelRefreshInterval time.Duration
 
 	flag.StringVar(&model, "model", os.Getenv("MODEL"), "Model for moderation and FAQ, served at LLAMA_CPP_PATH. Chat uses the Kei model profile only")
@@ -44,9 +42,9 @@ func main() {
 	flag.BoolVar(&enableModeration, "enableModeration", false, "Enable chat moderation system")
 	flag.BoolVar(&dryRun, "modDryRun", false, "Run moderation in dry-run mode (log actions without executing)")
 	flag.StringVar(&faqConfig, "faqConfig", "", "Path to FAQ config file for semantic FAQ responses (e.g., 'configs/faq/entries.yaml')")
-	flag.StringVar(&toolsDir, "toolsDir", "configs/tools", "Directory of Pedro's tool call templates (*.json)")
-	flag.StringVar(&infoDir, "infoDir", "configs/info", "Directory of info_lookup facts (*.yaml)")
-	flag.StringVar(&githubAllowlistFile, "githubAllowlistFile", "configs/tools/github-allowlist.yaml", "File listing the public GitHub repos github_read may read. An empty path, or a file with no repos, denies every repo and github_read is not offered")
+	flag.StringVar(&toolPaths.TemplatesDir, "toolsDir", toolPaths.TemplatesDir, "Directory of Pedro's tool call templates (*.json)")
+	flag.StringVar(&toolPaths.InfoDir, "infoDir", toolPaths.InfoDir, "Directory of info_lookup facts (*.yaml)")
+	flag.StringVar(&toolPaths.GitHubAllowlistFile, "githubAllowlistFile", toolPaths.GitHubAllowlistFile, "File listing the public GitHub repos github_read may read. An empty path, or a file with no repos, denies every repo and github_read is not offered")
 	flag.DurationVar(&modelRefreshInterval, "modelRefreshInterval", pedro.DefaultModelRefreshInterval, "How often to re-read the Kei model profile")
 	flag.Parse()
 
@@ -84,7 +82,7 @@ func main() {
 	if embeddingsModel == "" {
 		embeddingsModel = "nomic-embed-text"
 	}
-	chatTools, closeTools, err := setupChatTools(ctx, db, toolsDir, infoDir, githubAllowlistFile, embeddingsPath, embeddingsModel, logger)
+	chatTools, closeTools, err := setupChatTools(ctx, db, toolPaths, embeddingsPath, embeddingsModel, logger)
 	if err != nil {
 		logger.Error("failed to set up pedro's chat tools", "error", err.Error())
 		os.Exit(1)
@@ -253,21 +251,14 @@ func historyEmbeddingsURL(historyURL, embeddingsPath string) string {
 // only when historyEmbeddingsURL finds an embeddings server; it reads the
 // archive in POSTGRES_URL and, when REDIS_URL is set and reachable, the
 // live store. The returned func closes the Redis connection.
-func setupChatTools(ctx context.Context, db *database.Postgres, toolsDir, infoDir, githubAllowlistFile, embeddingsPath, embeddingsModel string, logger *logging.Logger) ([]agenttools.Tool, func(), error) {
+func setupChatTools(ctx context.Context, db *database.Postgres, paths pedrotools.ChatPaths, embeddingsPath, embeddingsModel string, logger *logging.Logger) ([]agenttools.Tool, func(), error) {
 	closeFn := func() {}
-	cfg := pedrotools.ChatConfig{
-		TemplatesDir:        toolsDir,
-		InfoDir:             infoDir,
-		GitHubAllowlistFile: githubAllowlistFile,
-		Searcher:            pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()),
-	}
+	backends := pedrotools.ChatBackends{Searcher: pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient())}
 	if embeddingsURL := historyEmbeddingsURL(os.Getenv("HISTORY_EMBEDDINGS_URL"), embeddingsPath); embeddingsURL == "" {
 		logger.Info("history_search disabled: neither HISTORY_EMBEDDINGS_URL nor EMBEDDINGS_PATH is set")
 	} else {
-		hc := &pedrotools.HistorySearchConfig{
-			Embedder: history.NewOpenAIEmbedder(embeddingsURL, "", embeddingsModel, 10*time.Second),
-			Archive:  history.NewPostgresArchiveStore(db.DB()),
-		}
+		backends.Embedder = history.NewOpenAIEmbedder(embeddingsURL, "", embeddingsModel, 10*time.Second)
+		backends.Archive = history.NewPostgresArchiveStore(db.DB())
 		if redisURL := os.Getenv("REDIS_URL"); redisURL != "" {
 			pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			live, err := history.NewRedisLiveStoreFromURL(pingCtx, redisURL, 0)
@@ -275,14 +266,13 @@ func setupChatTools(ctx context.Context, db *database.Postgres, toolsDir, infoDi
 			if err != nil {
 				logger.Warn("history_search: live store unavailable, searching the archive only", "error", err.Error())
 			} else {
-				hc.Live = live
+				backends.Live = live
 				closeFn = func() { _ = live.Close() }
 			}
 		}
-		cfg.History = hc
-		logger.Info("history_search enabled", "live", hc.Live != nil)
+		logger.Info("history_search enabled", "live", backends.Live != nil)
 	}
-	chatTools, err := pedrotools.BuildChatTools(cfg)
+	chatTools, err := pedrotools.NewChatTools(paths, backends)
 	if err != nil {
 		closeFn()
 		return nil, func() {}, err

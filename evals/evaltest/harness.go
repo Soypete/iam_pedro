@@ -72,7 +72,8 @@ func New(t *testing.T, opts Options) *Harness {
 	t.Setenv(runtimesocket.ServicePrincipalIDEnv, "")
 
 	executed := &recorder{}
-	tools, err := evals.ChatTools(opts.Root, opts.Backends, pedrotools.HistorySearchConfig{
+	tools, err := pedrotools.NewChatTools(pedrotools.DefaultChatPaths(opts.Root), pedrotools.ChatBackends{
+		Searcher: opts.Backends,
 		Embedder: fixedEmbedder{},
 		Live:     liveStore{opts.Backends.Live, executed},
 		Archive:  archiveStore{opts.Backends.Archive, executed},

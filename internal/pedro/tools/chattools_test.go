@@ -61,3 +61,45 @@ func TestBuildChatTools(t *testing.T) {
 		})
 	}
 }
+
+func TestNewChatTools(t *testing.T) {
+	paths := DefaultChatPaths(filepath.Dir(repoConfigs))
+	tests := []struct {
+		name     string
+		backends ChatBackends
+		want     []string
+		wantErr  bool
+	}{
+		{name: "no embedder: history_search is off", backends: ChatBackends{Searcher: &fakeSearcher{}, Archive: &fakeArchive{}}, want: []string{WebSearchName, InfoLookupName}},
+		{name: "embedder turns history_search on", backends: ChatBackends{Searcher: &fakeSearcher{}, Embedder: &fakeEmbedder{}, Archive: &fakeArchive{}}, want: []string{WebSearchName, InfoLookupName, HistorySearchName}},
+		{name: "embedder without a store", backends: ChatBackends{Searcher: &fakeSearcher{}, Embedder: &fakeEmbedder{}}, wantErr: true},
+		{name: "no searcher", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NewChatTools(paths, tt.backends)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("NewChatTools() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			var names []string
+			for _, tl := range got {
+				names = append(names, tl.Name())
+			}
+			if !slices.Equal(names, tt.want) {
+				t.Errorf("tools = %v, want %v", names, tt.want)
+			}
+		})
+	}
+}
+
+// The bot's flag defaults are these paths; its container mounts them there.
+func TestDefaultChatPaths(t *testing.T) {
+	want := ChatPaths{
+		TemplatesDir:        filepath.FromSlash("configs/tools"),
+		InfoDir:             filepath.FromSlash("configs/info"),
+		GitHubAllowlistFile: filepath.FromSlash("configs/tools/github-allowlist.yaml"),
+	}
+	if got := DefaultChatPaths(""); got != want {
+		t.Errorf("DefaultChatPaths(\"\") = %+v, want %+v", got, want)
+	}
+}

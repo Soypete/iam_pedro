@@ -4,33 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/Soypete/twitch-llm-bot/ai"
-	"github.com/Soypete/twitch-llm-bot/internal/pedro"
-	pedrotools "github.com/Soypete/twitch-llm-bot/internal/pedro/tools"
 	aw "github.com/haikeilabs/agentware/go/tools"
 )
 
 // promptDate is the date in the generated system prompt. It is fixed so the
 // prompt file changes only when ai.PedroPrompt does.
 const promptDate = "2027-01-01"
-
-// ChatTools builds Pedro's chat tools from the templates, facts and GitHub
-// allowlist in the repository at root, as cli/twitch does, with history
-// search on.
-func ChatTools(root string, search pedro.Searcher, history pedrotools.HistorySearchConfig) ([]aw.Tool, error) {
-	toolsDir := filepath.Join(root, "configs", "tools")
-	return pedrotools.BuildChatTools(pedrotools.ChatConfig{
-		TemplatesDir:        toolsDir,
-		InfoDir:             filepath.Join(root, "configs", "info"),
-		GitHubAllowlistFile: filepath.Join(toolsDir, "github-allowlist.yaml"),
-		Searcher:            search,
-		History:             &history,
-	})
-}
 
 // RenderTools renders tools as the OpenAI definitions Pedro's model receives.
 func RenderTools(tools []aw.Tool) ([]Tool, error) {

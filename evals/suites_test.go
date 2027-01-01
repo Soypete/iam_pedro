@@ -57,7 +57,9 @@ var backends = evaltest.Backends{
 // repoTools are the definitions of the chat tools the repository configures.
 func repoTools(t *testing.T) []evals.Tool {
 	t.Helper()
-	tools, err := evals.ChatTools("..", backends, pedrotools.HistorySearchConfig{Embedder: nopEmbedder{}, Live: nopLive{}})
+	tools, err := pedrotools.NewChatTools(pedrotools.DefaultChatPaths(".."), pedrotools.ChatBackends{
+		Searcher: backends, Embedder: nopEmbedder{}, Live: nopLive{},
+	})
 	if err != nil {
 		t.Fatalf("build chat tools: %v", err)
 	}

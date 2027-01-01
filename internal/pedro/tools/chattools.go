@@ -2,7 +2,9 @@ package tools
 
 import (
 	"fmt"
+	"path/filepath"
 
+	"github.com/Soypete/twitch-llm-bot/internal/history"
 	"github.com/Soypete/twitch-llm-bot/internal/pedro"
 	aw "github.com/haikeilabs/agentware/go/tools"
 )
@@ -26,6 +28,56 @@ type ChatConfig struct {
 	// History wires history_search. Nil means history_search is not
 	// registered (no embeddings URL is configured).
 	History *HistorySearchConfig
+}
+
+// ChatPaths are the files Pedro's chat tools are configured from.
+type ChatPaths struct {
+	// TemplatesDir, InfoDir and GitHubAllowlistFile are as in ChatConfig.
+	TemplatesDir        string
+	InfoDir             string
+	GitHubAllowlistFile string
+}
+
+// DefaultChatPaths are the shipped files, under the repository root (or the
+// bot's working directory, as "").
+func DefaultChatPaths(root string) ChatPaths {
+	return ChatPaths{
+		TemplatesDir:        filepath.Join(root, "configs", "tools"),
+		InfoDir:             filepath.Join(root, "configs", "info"),
+		GitHubAllowlistFile: filepath.Join(root, "configs", "tools", "github-allowlist.yaml"),
+	}
+}
+
+// ChatBackends are the services behind the chat tools.
+type ChatBackends struct {
+	// Searcher backs web_search. Required.
+	Searcher pedro.Searcher
+	// Embedder turns history_search on. Nil means it is not offered, and
+	// Live and Archive are then ignored.
+	Embedder Embedder
+	// Live and Archive are the stores history_search reads; it needs at
+	// least one. Leave an unused one nil.
+	Live    history.LiveSearcher
+	Archive history.ArchiveSearcher
+}
+
+// NewChatTools is how Pedro's Twitch chat tools are wired: the bot and the
+// offline evals both call it, so they offer the model the same tools.
+func NewChatTools(paths ChatPaths, backends ChatBackends) ([]aw.Tool, error) {
+	cfg := ChatConfig{
+		TemplatesDir:        paths.TemplatesDir,
+		InfoDir:             paths.InfoDir,
+		GitHubAllowlistFile: paths.GitHubAllowlistFile,
+		Searcher:            backends.Searcher,
+	}
+	if backends.Embedder != nil {
+		cfg.History = &HistorySearchConfig{
+			Embedder: backends.Embedder,
+			Live:     backends.Live,
+			Archive:  backends.Archive,
+		}
+	}
+	return BuildChatTools(cfg)
 }
 
 // BuildChatTools loads the templates and binds the chat tools: web_search
