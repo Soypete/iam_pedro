@@ -183,6 +183,7 @@
         "description": "Ask several sources at the same time when one question needs two or more of them, for example what chat said earlier and what the web says now. Fill in only the sources the question needs. When one source is enough, call its own tool instead.",
         "parameters": {
           "additionalProperties": false,
+          "minProperties": 1,
           "properties": {
             "history_query": {
               "description": "What to look for in this channel's chat history",

@@ -70,8 +70,8 @@ func TestHarness_research(t *testing.T) {
 	if len(got.Channels) == 0 || got.Channels[0] != "test" {
 		t.Errorf("history searched in %v, want the caller's channel", got.Channels)
 	}
-	if r := got.Results[0]; !strings.Contains(r, `unavailable`) || strings.Contains(r, "policy") {
-		t.Errorf("result = %s, want web listed as unavailable with no detail", r)
+	if r := got.Results[0]; !strings.Contains(r, "tell the viewer") || strings.Contains(r, "policy") {
+		t.Errorf("result = %s, want the note about the unavailable source and no detail", r)
 	}
 }
 

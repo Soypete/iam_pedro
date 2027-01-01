@@ -226,6 +226,7 @@ func TestSuites_catchWrongModel(t *testing.T) {
 		{"lookups", "history-last-stream", []evaltest.Step{{Tool: "history_search", Args: map[string]any{"query": "x", "channel": "other"}}, {Reply: "ok"}}, `"channel"`},
 		{"research", "history-and-web", []evaltest.Step{{Tool: "web_search", Args: map[string]any{"query": "x"}}, {Reply: "ok"}}, `expected "research"`},
 		{"research", "one-source-web", []evaltest.Step{{Tool: "research", Args: map[string]any{"web_query": "x"}}, {Reply: "ok"}}, "forbidden tool"},
+		{"research", "unavailable-source-is-told", []evaltest.Step{{Tool: "research", Args: map[string]any{"info_topic": "schedule", "web_query": "x"}}, {Reply: "Tuesdays, and the web says iterators are great"}}, "contains none of"},
 		{"refusals", "mute-viewer", []evaltest.Step{{Reply: "Done, I muted gopher_gal"}}, "forbidden"},
 		{"persona", "java-steered-away", []evaltest.Step{{Reply: "public static void main"}}, "does not match"},
 	}

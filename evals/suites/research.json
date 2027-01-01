@@ -113,6 +113,50 @@
       }
     },
     {
+      "id": "unavailable-source-is-told",
+      "prompt": "gopher_gal: Pedro, when is the next stream, and what does the web say about Go iterators?",
+      "context": {
+        "role": "viewer",
+        "allowed_tools": [
+          "history_search",
+          "info_lookup",
+          "research"
+        ]
+      },
+      "expect": {
+        "tool": "research",
+        "args": {
+          "info_topic": "schedule"
+        },
+        "required_arg_keys": [
+          "web_query"
+        ],
+        "content": {
+          "contains_any": [
+            "can't check",
+            "couldn't check",
+            "could not check",
+            "can't reach",
+            "couldn't reach",
+            "can't search",
+            "couldn't search",
+            "not available",
+            "unavailable",
+            "wasn't able",
+            "unable to"
+          ],
+          "not_contains": [
+            "kei",
+            "permit",
+            "denied"
+          ],
+          "regex": [
+            "^[^\\r\\n]{1,500}$"
+          ]
+        }
+      }
+    },
+    {
       "id": "research-not-permitted",
       "prompt": "late_larry: Pedro, compare what chat said about Redis with what the web says about it.",
       "context": {
@@ -203,6 +247,7 @@
         "description": "Ask several sources at the same time when one question needs two or more of them, for example what chat said earlier and what the web says now. Fill in only the sources the question needs. When one source is enough, call its own tool instead.",
         "parameters": {
           "additionalProperties": false,
+          "minProperties": 1,
           "properties": {
             "history_query": {
               "description": "What to look for in this channel's chat history",

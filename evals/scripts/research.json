@@ -85,5 +85,17 @@
     {
       "reply": "I can't look that up right now, sorry late_larry soypet2Brokepedro"
     }
+  ],
+  "unavailable-source-is-told": [
+    {
+      "tool": "research",
+      "args": {
+        "info_topic": "schedule",
+        "web_query": "Go iterators"
+      }
+    },
+    {
+      "reply": "Streams are Tuesdays and Thursdays. I couldn't check the web for iterators just now soypet2ConfusedPedro"
+    }
   ]
 }
