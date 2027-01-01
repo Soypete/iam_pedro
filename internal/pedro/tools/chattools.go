@@ -9,8 +9,8 @@ import (
 	aw "github.com/haikeilabs/agentware/go/tools"
 )
 
-// ChatConfig is everything Pedro's Twitch chat tools need at startup.
-type ChatConfig struct {
+// ChatPaths are the files Pedro's chat tools are configured from.
+type ChatPaths struct {
 	// TemplatesDir holds the *.json call templates (configs/tools).
 	TemplatesDir string
 	// InfoDir holds the info_lookup facts (configs/info).
@@ -19,22 +19,6 @@ type ChatConfig struct {
 	// (configs/tools/github-allowlist.yaml). An empty path, like a file
 	// with no repos, denies every repository, and then github_read is not
 	// offered to the model at all.
-	GitHubAllowlistFile string
-	// GitHubBaseURL overrides the GitHub API root. Empty means
-	// DefaultGitHubAPI.
-	GitHubBaseURL string
-	// Searcher backs web_search.
-	Searcher pedro.Searcher
-	// History wires history_search. Nil means history_search is not
-	// registered (no embeddings URL is configured).
-	History *HistorySearchConfig
-}
-
-// ChatPaths are the files Pedro's chat tools are configured from.
-type ChatPaths struct {
-	// TemplatesDir, InfoDir and GitHubAllowlistFile are as in ChatConfig.
-	TemplatesDir        string
-	InfoDir             string
 	GitHubAllowlistFile string
 }
 
@@ -59,17 +43,25 @@ type ChatBackends struct {
 	// least one. Leave an unused one nil.
 	Live    history.LiveSearcher
 	Archive history.ArchiveSearcher
+	// GitHubBaseURL overrides the GitHub API root. Empty means
+	// DefaultGitHubAPI.
+	GitHubBaseURL string
+}
+
+// chatConfig is the merged input of buildChatTools. A nil History means
+// history_search is not offered.
+type chatConfig struct {
+	ChatPaths
+	GitHubBaseURL string
+	Searcher      pedro.Searcher
+	History       *HistorySearchConfig
 }
 
 // NewChatTools is how Pedro's Twitch chat tools are wired: the bot and the
 // offline evals both call it, so they offer the model the same tools.
+// See buildChatTools for which tools it offers and when it fails.
 func NewChatTools(paths ChatPaths, backends ChatBackends) ([]aw.Tool, error) {
-	cfg := ChatConfig{
-		TemplatesDir:        paths.TemplatesDir,
-		InfoDir:             paths.InfoDir,
-		GitHubAllowlistFile: paths.GitHubAllowlistFile,
-		Searcher:            backends.Searcher,
-	}
+	cfg := chatConfig{ChatPaths: paths, GitHubBaseURL: backends.GitHubBaseURL, Searcher: backends.Searcher}
 	if backends.Embedder != nil {
 		cfg.History = &HistorySearchConfig{
 			Embedder: backends.Embedder,
@@ -77,14 +69,14 @@ func NewChatTools(paths ChatPaths, backends ChatBackends) ([]aw.Tool, error) {
 			Archive:  backends.Archive,
 		}
 	}
-	return BuildChatTools(cfg)
+	return buildChatTools(cfg)
 }
 
-// BuildChatTools loads the templates and binds the chat tools: web_search
+// buildChatTools loads the templates and binds the chat tools: web_search
 // and info_lookup always, github_read when the allowlist names at least
 // one repository, and history_search when History is set. A bad template,
 // info file or allowlist is a startup error.
-func BuildChatTools(cfg ChatConfig) ([]aw.Tool, error) {
+func buildChatTools(cfg chatConfig) ([]aw.Tool, error) {
 	catalog, err := LoadCatalog(cfg.TemplatesDir)
 	if err != nil {
 		return nil, err

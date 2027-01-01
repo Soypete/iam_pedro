@@ -7,13 +7,8 @@ import (
 	"testing"
 )
 
-func TestBuildChatTools(t *testing.T) {
-	base := ChatConfig{
-		TemplatesDir:        filepath.Join(repoConfigs, "tools"),
-		InfoDir:             filepath.Join(repoConfigs, "info"),
-		GitHubAllowlistFile: filepath.Join(repoConfigs, "tools", "github-allowlist.yaml"),
-		Searcher:            &fakeSearcher{},
-	}
+func Test_buildChatTools(t *testing.T) {
+	base := chatConfig{ChatPaths: DefaultChatPaths(filepath.Dir(repoConfigs)), Searcher: &fakeSearcher{}}
 	allowFile := filepath.Join(t.TempDir(), "allow.yaml")
 	if err := os.WriteFile(allowFile, []byte("repos:\n  - Soypete/iam_pedro\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -33,7 +28,7 @@ func TestBuildChatTools(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		cfg     ChatConfig
+		cfg     chatConfig
 		want    []string
 		wantErr bool
 	}{
@@ -47,9 +42,9 @@ func TestBuildChatTools(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := BuildChatTools(tt.cfg)
+			got, err := buildChatTools(tt.cfg)
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("BuildChatTools() error = %v, wantErr %v", err, tt.wantErr)
+				t.Fatalf("buildChatTools() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			var names []string
 			for _, tl := range got {
