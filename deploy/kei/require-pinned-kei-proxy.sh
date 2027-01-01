@@ -6,6 +6,9 @@
 # it may be empty, or must equal the pin. Any other value is refused, so a new
 # kei-proxy release (or an unpinned latest.txt lookup) cannot reach an image
 # until a reviewed PR bumps kei-proxy.version.
+#
+# From clef-moderator/deploy on feat/clef-moderator. Difference: a pin file with
+# more than one line is refused.
 set -eu
 
 requested="${1:-}"
@@ -16,6 +19,11 @@ if [ ! -r "$pin_file" ]; then
   exit 1
 fi
 pinned="$(cat "$pin_file")"
+# grep matches line by line, so refuse anything but digits and dots (such as a
+# second line) first.
+case "$pinned" in
+  *[!0-9.]*) pinned= ;;
+esac
 if ! printf '%s\n' "$pinned" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
   echo "kei-proxy.version must hold one exact x.y.z version" >&2
   exit 1
