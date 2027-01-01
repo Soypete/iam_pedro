@@ -21,6 +21,23 @@ Then run the container with the following environment variables
 docker run -e LLAMA_CPP_PATH="" -e POSTGRES_URL="" -e TWITCH_ID="" -e TWITCH_SECRET="" -e POSTGRES_VECTOR_URL=""
 ```
 
+### Run the Twitch bot locally
+
+The Twitch bot takes its chat model from its Kei model profile, so kei-proxy must be running on your machine and these two settings must be exported:
+
+- `KEI_RUNTIME_SOCKET_PATH`: absolute path of the kei-proxy runtime socket
+- `KEI_RUNTIME_TOKEN`: the Kei runtime token. Export it from your secret manager; never write it to a file or put its value on a command line
+
+Optionally export `KEI_SERVICE_PRINCIPAL_NAME`, the name of the Kei service principal Pedro runs as. `test-local.sh` passes it on when it is set.
+
+The bot exits at startup if either required setting is missing or Kei serves no active profile.
+
+`./test-local.sh twitch` checks both settings, then builds the image and runs it with the socket mounted. It also needs `MODEL`, `LLAMA_CPP_PATH`, `TWITCH_ID`, `TWITCH_SECRET` and `POSTGRES_URL`.
+
+Docker Desktop on macOS may not connect containers to a socket on the host. If the bot cannot reach kei-proxy there, run it without a container: `go run ./cli/twitch -errorLevel debug`.
+
+**Do not deploy a Twitch image built from `main` before Phase 3.6 (kei-proxy in the pod) is done.** Without kei-proxy beside it, the bot exits at startup.
+
 ## Chat Experience
 
 The bot should record all chat in a vector db with emdeddings and then use that to generate responses. The bot should also be able to generate content based on the chat history.
