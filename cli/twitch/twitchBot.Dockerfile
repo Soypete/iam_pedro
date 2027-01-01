@@ -7,7 +7,9 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux go build -o twitch ./cli/twitch
+# Not -o twitch: /build/twitch is a source directory, so the binary would go
+# inside it.
+RUN CGO_ENABLED=0 GOOS=linux go build -o /out/twitch ./cli/twitch
 
 # kei-proxy: the release pinned in deploy/kei/kei-proxy.version, checksum
 # verified. KEI_PROXY_VERSION may be left empty or must equal the pin.
@@ -30,7 +32,9 @@ WORKDIR /app
 
 EXPOSE 6060
 
-COPY --from=builder /build/twitch /app/twitch
+COPY --from=builder /out/twitch /app/twitch
+# Fail the build if the default command is not an executable file.
+RUN test -f /app/twitch && test -x /app/twitch
 
 # Pedro's tool templates, GitHub allowlist and info_lookup facts; the
 # -toolsDir, -infoDir and -githubAllowlistFile defaults resolve under /app.
