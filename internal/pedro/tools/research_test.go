@@ -58,6 +58,7 @@ func TestNewResearch_rejects(t *testing.T) {
 		{name: "missing parameter", catalog: edit(func(p map[string]any) { delete(p, "web_query") }), offered: offered, wantErr: "web_query"},
 		{name: "parameter without a source", catalog: edit(func(p map[string]any) { p["discord_query"] = map[string]any{"type": "string"} }), offered: offered, wantErr: "discord_query"},
 		{name: "other topics than info_lookup", catalog: edit(func(p map[string]any) { p["info_topic"] = map[string]any{"enum": []any{"links"}} }), offered: offered, wantErr: "info_topic"},
+		{name: "other kinds than github_read", catalog: edit(func(p map[string]any) { p["github_kind"] = map[string]any{"enum": []any{"readme"}} }), offered: offered, wantErr: "github_kind"},
 		{name: "every slot reserved", catalog: repoCatalog(t), offered: offered, cfg: ResearchConfig{Summaries: true, ModelSlots: 2, ReservedSlots: 2}, wantErr: "slots"},
 	}
 	for _, tt := range tests {

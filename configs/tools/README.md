@@ -17,8 +17,8 @@ public repos `github_read` may read (empty: `github_read` is off).
 `research` asks several of the other tools at the same time. It needs its own
 Kei permit, **and** each tool it asks needs its own as well: a source without
 one is skipped and reported as unavailable. The bot removes the parameters of
-sources it does not offer. Its `info_topic` enum must match `info_lookup`'s
-`topic`.
+sources it does not offer. Its `info_topic` and `github_kind` enums must match
+`info_lookup`'s `topic` and `github_read`'s `kind`.
 
 `history_search` is on wherever an embeddings server is configured:
 `HISTORY_EMBEDDINGS_URL`, else `EMBEDDINGS_PATH` (owner decision,

@@ -41,17 +41,21 @@ var researchSources = []researchSource{
 	textSource("info", InfoLookupName, infoTopicParam, "topic"),
 	{
 		Source: research.Source{Name: "github", Tool: GitHubReadName, Args: func(args map[string]any) (map[string]any, bool) {
-			repo, kind := stringArg(args, "github_repo"), stringArg(args, "github_kind")
+			repo, kind := stringArg(args, "github_repo"), stringArg(args, githubKindParam)
 			if kind == "" {
 				kind = "readme"
 			}
 			return map[string]any{"repo": repo, "kind": kind}, repo != ""
 		}},
-		params: []string{"github_repo", "github_kind"},
+		params: []string{"github_repo", githubKindParam},
 	},
 }
 
-const infoTopicParam = "info_topic"
+// Parameters whose enum must match the source tool's; see sameEnum.
+const (
+	infoTopicParam  = "info_topic"
+	githubKindParam = "github_kind"
+)
 
 // textSource is a source whose tool takes one string, toolArg, which
 // research takes as param.
@@ -74,7 +78,10 @@ func NewResearch(c *Catalog, offered []string, cfg ResearchConfig) (pedro.SpecTo
 	if !ok {
 		return nil, fmt.Errorf("tools: no template named %q", ResearchName)
 	}
-	if err := sameInfoTopics(c); err != nil {
+	if err := sameEnum(c, infoTopicParam, InfoLookupName, "topic"); err != nil {
+		return nil, err
+	}
+	if err := sameEnum(c, githubKindParam, GitHubReadName, "kind"); err != nil {
 		return nil, err
 	}
 	template, _ := spec.Parameters["properties"].(map[string]any)
@@ -119,24 +126,20 @@ func NewResearch(c *Catalog, offered []string, cfg ResearchConfig) (pedro.SpecTo
 	return &templateTool{spec: spec, handler: coordinator}, nil
 }
 
-// sameInfoTopics requires the research template to list the topics of the
-// info_lookup template, which NewInfoLookup checks against the info files.
-func sameInfoTopics(c *Catalog) error {
-	info, ok := c.Spec(InfoLookupName)
-	if !ok {
-		return fmt.Errorf("tools: no template named %q", InfoLookupName)
-	}
-	want, err := topicEnum(info.Parameters, "topic")
+// sameEnum requires research's parameter param to allow exactly the values that
+// the named tool's parameter toolParam does, so research cannot offer a value
+// the tool refuses.
+func sameEnum(c *Catalog, param, tool, toolParam string) error {
+	got, err := c.enum(ResearchName, param)
 	if err != nil {
 		return err
 	}
-	spec, _ := c.Spec(ResearchName)
-	got, err := topicEnum(spec.Parameters, infoTopicParam)
+	want, err := c.enum(tool, toolParam)
 	if err != nil {
 		return err
 	}
 	if !slices.Equal(got, want) {
-		return fmt.Errorf("tools: research %s enum %v does not match info_lookup's topics %v", infoTopicParam, got, want)
+		return fmt.Errorf("tools: research %s enum %v does not match %s's %s %v", param, got, tool, toolParam, want)
 	}
 	return nil
 }

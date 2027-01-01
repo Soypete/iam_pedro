@@ -157,6 +157,30 @@ func (c *Catalog) Spec(name string) (toolspec.ToolSpec, bool) {
 	return s, ok
 }
 
+// enum is the sorted enum of the string parameter param of the named template.
+func (c *Catalog) enum(name, param string) ([]string, error) {
+	spec, ok := c.specs[name]
+	if !ok {
+		return nil, fmt.Errorf("tools: no template named %q", name)
+	}
+	props, _ := spec.Parameters["properties"].(map[string]any)
+	prop, _ := props[param].(map[string]any)
+	raw, ok := prop["enum"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("tools: %s parameter %q needs an enum", name, param)
+	}
+	out := make([]string, 0, len(raw))
+	for _, v := range raw {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("tools: the enum of %s parameter %q must be strings", name, param)
+		}
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // Bind binds the template name to handler. The tool's name, description
 // and input schema come from the template; its behaviour from handler.
 func (c *Catalog) Bind(name string, handler Handler) (pedro.SpecTool, error) {
