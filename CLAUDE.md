@@ -21,8 +21,12 @@ go build -o bin/keepalive ./cli/keepalive
 # Run Discord bot locally
 go run ./cli/discord -model "your-model-name" -errorLevel debug
 
-# Run Twitch bot locally (needs kei-proxy: KEI_RUNTIME_SOCKET_PATH and KEI_RUNTIME_TOKEN)
+# Run Twitch bot locally. kei-proxy must be running, with KEI_RUNTIME_SOCKET_PATH and
+# KEI_RUNTIME_TOKEN exported; the bot exits at startup without an active Kei model profile
 go run ./cli/twitch -errorLevel debug
+
+# Same in a container (checks both settings and mounts the socket)
+./test-local.sh twitch
 
 # Run with stream context (provides Pedro with info about what's happening)
 go run ./cli/twitch -streamConfig "configs/streams/golang-nov-2025.yaml"
@@ -84,6 +88,9 @@ docker run pedro-keepalive
 ```
 
 ### Deployment
+**Do not deploy a Twitch image built from `main` before Phase 3.6 (kei-proxy in the pod)**: without
+kei-proxy beside it, the bot exits at startup.
+
 Both bots run as pods in a k3s (Kubernetes) cluster. Images are pushed to the ZOT registry
 at `100.81.89.62:5000`. K8s manifests live in the `pedro-ops` repo.
 
