@@ -37,27 +37,22 @@ func SystemPrompt() string {
 	return fmt.Sprintf(ai.PedroPrompt, promptDate) + "\n"
 }
 
-// WithTools returns the suite file data with its tool definitions replaced by
-// tools. Everything else keeps its content and key order; the whole file gets
-// one canonical layout.
-func WithTools(data []byte, tools []Tool) ([]byte, error) {
-	var file struct {
-		Schema           string            `json:"schema"`
-		Name             string            `json:"suite"`
-		Kind             string            `json:"kind"`
-		SystemPromptFile string            `json:"system_prompt_file"`
-		Tools            json.RawMessage   `json:"tools"`
-		Repeats          int               `json:"repeats"`
-		Cases            []json.RawMessage `json:"cases"`
-	}
-	if err := DecodeStrict(data, &file); err != nil {
+// RegenerateSuiteTools returns the suite file data with its tool definitions
+// replaced by tools. Nothing else changes except the layout: top-level keys
+// in alphabetical order, two-space indents.
+func RegenerateSuiteTools(data []byte, tools []Tool) ([]byte, error) {
+	var file map[string]json.RawMessage
+	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, err
+	}
+	if file == nil {
+		return nil, fmt.Errorf("suite is not a JSON object")
 	}
 	rendered, err := marshal(tools)
 	if err != nil {
 		return nil, err
 	}
-	file.Tools = rendered
+	file["tools"] = rendered
 	return marshal(file)
 }
 

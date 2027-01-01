@@ -30,7 +30,9 @@ template, the allowlist or `ai.PedroPrompt` fails
 Each case goes through the production code: `twitchchat.Client`, the agent in
 `internal/pedro`, the Kei evaluator and socket client, and the real tools. The
 test checks the expected tool and arguments, that forbidden and unpermitted
-tools did not run, and the reply. Every reply must also be one line of at most
+tools did not run, and the reply. A deny case passes only when policy stopped
+the call: kei-proxy denied it, or the tool is not one of Pedro's. A tool error
+or an unreachable kei-proxy does not count. Every reply must also be one line of at most
 500 characters, must not start with `!` or `/`, and must carry no reasoning.
 
 The model is scripted, so this tests the code around the model, **not how well
@@ -47,6 +49,9 @@ only mean something against a real model.
 2. Add the model's turn to the script file of the same name, under the case
    ID. Pedro gets at most one round of tool calls and then must reply.
 3. Write regexes that work in both Go and Python (no lookarounds).
+
+A case that tests a refusal lists its `allowed_tools`. Without the list every
+tool is permitted, including ones added later.
 
 In a transcript, a message Pedro must answer has `model` and `expect`. A
 message without them must get no reply.

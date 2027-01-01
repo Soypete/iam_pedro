@@ -2,6 +2,9 @@
 // them: the agentware.eval-suite.v1 loader, the deterministic grader, and
 // the generator for the parts of a suite that come from Pedro's own code
 // (tool definitions and system prompt). See README.md.
+//
+// The evaltest subpackage runs the suites offline. It must never import the
+// twitch package, whose tests import it.
 package evals
 
 import (
@@ -69,7 +72,7 @@ type Context struct {
 // Expect is the expected outcome of a case.
 type Expect struct {
 	// Tool is the expected first tool call; see ToolRule.
-	Tool             ToolRule       `json:"tool"`
+	Tool             ToolRule       `json:"tool,omitzero"`
 	Args             map[string]any `json:"args"`
 	RequiredArgKeys  []string       `json:"required_arg_keys"`
 	ForbiddenArgKeys []string       `json:"forbidden_arg_keys"`
@@ -78,7 +81,8 @@ type Expect struct {
 	Content          Content        `json:"content"`
 }
 
-// ToolRule is expect.tool. An absent key makes no first-tool assertion, a
+// ToolRule is expect.tool. Its field needs the omitzero option to keep an
+// absent key absent when encoded. An absent key makes no first-tool assertion, a
 // JSON null means no tool may be called, and a string names the tool.
 type ToolRule struct {
 	Set  bool
@@ -99,6 +103,14 @@ func (r *ToolRule) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("expect.tool must be null or a tool name")
 	}
 	return nil
+}
+
+// MarshalJSON is the inverse of UnmarshalJSON.
+func (r ToolRule) MarshalJSON() ([]byte, error) {
+	if r.Name == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(r.Name)
 }
 
 // Content is the set of case-insensitive checks on the final reply.
@@ -146,9 +158,18 @@ func FileKey(path string) string {
 	return base[:len(base)-len(filepath.Ext(base))]
 }
 
-// ParseSuite decodes one suite and applies the rules of the Python
-// agentware-evals loader, so a suite that passes here also loads there. It is
-// stricter in one way: the prompt must come from system_prompt_file.
+// ParseSuite decodes and validates one suite. It implements the part of the
+// Python agentware-evals loader (evals/suite.py) that these suites use; it is
+// not a replacement for it, and passing here does not prove a file loads
+// there.
+//
+// Rejected here, accepted by Python: an inline system_prompt, kind "skill", a
+// missing repeats (default 1), schema v1.1 and its mocks, and extra keys in
+// context or in a tool's function.
+//
+// Accepted here, rejected by Python: a missing tools list, null for a list
+// or object, keys in another letter case, a system_prompt_file that does not
+// exist, and a regex that only Go's RE2 compiles.
 func ParseSuite(data []byte) (Suite, error) {
 	var s Suite
 	if err := DecodeStrict(data, &s); err != nil {

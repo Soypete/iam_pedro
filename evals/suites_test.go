@@ -94,7 +94,7 @@ func TestSuites_generatedPartsAreCurrent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want[p], err = evals.WithTools(data, tools); err != nil {
+		if want[p], err = evals.RegenerateSuiteTools(data, tools); err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
 	}
@@ -106,8 +106,15 @@ func TestSuites_generatedPartsAreCurrent(t *testing.T) {
 			continue
 		}
 		if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, data) {
-			t.Errorf("%s is out of date (read error: %v); run `make -C evals suites`", p, err)
+			t.Errorf("%s is out of date or not in the canonical layout (read error: %v); run `make -C evals suites`, which regenerates and reformats it", p, err)
 		}
+	}
+}
+
+func TestSystemPrompt(t *testing.T) {
+	prompt := evals.SystemPrompt()
+	if strings.Contains(prompt, "%!") || strings.Contains(prompt, "%s") {
+		t.Errorf("ai.PedroPrompt no longer takes exactly one date: %q", prompt)
 	}
 }
 
@@ -145,6 +152,10 @@ func TestSuites(t *testing.T) {
 			}
 			for _, c := range suite.Cases {
 				t.Run(c.ID, func(t *testing.T) {
+					// Nil would permit every tool, a later github_read included.
+					if name == "refusals" && c.Context.AllowedTools == nil {
+						t.Error("a refusal case must list its allowed_tools")
+					}
 					steps, ok := scripts[c.ID]
 					if !ok {
 						t.Fatalf("no script for this case in %s/%s.json", scriptsDir, name)

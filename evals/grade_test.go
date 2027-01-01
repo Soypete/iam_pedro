@@ -1,6 +1,7 @@
 package evals_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -115,5 +116,23 @@ func TestParseSuite(t *testing.T) {
 			_, err := evals.ParseSuite([]byte(strings.Replace(valid, tt.old, tt.new, 1)))
 			wantError(t, err, tt.want)
 		})
+	}
+}
+
+func TestToolRule_roundTrip(t *testing.T) {
+	for _, want := range []string{`{}`, `{"tool":null}`, `{"tool":"web_search"}`} {
+		var v struct {
+			Tool evals.ToolRule `json:"tool,omitzero"`
+		}
+		if err := json.Unmarshal([]byte(want), &v); err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Errorf("round trip of %s = %s", want, got)
+		}
 	}
 }
