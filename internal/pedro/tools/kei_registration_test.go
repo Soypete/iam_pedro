@@ -22,15 +22,11 @@ func TestKeiRegistration_pinsAuthorizationFields(t *testing.T) {
 	if err := os.WriteFile(allowFile, []byte("repos:\n  - Soypete/iam_pedro\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	built, err := BuildChatTools(ChatConfig{
-		TemplatesDir:        filepath.Join(repoConfigs, "tools"),
-		InfoDir:             filepath.Join(repoConfigs, "info"),
-		GitHubAllowlistFile: allowFile,
-		Searcher:            &fakeSearcher{},
-		History:             &HistorySearchConfig{Embedder: &fakeEmbedder{}, Archive: &fakeArchive{}},
-	})
+	paths := DefaultChatPaths(filepath.Dir(repoConfigs))
+	paths.GitHubAllowlistFile = allowFile
+	built, err := NewChatTools(paths, ChatBackends{Searcher: &fakeSearcher{}, Embedder: &fakeEmbedder{}, Archive: &fakeArchive{}})
 	if err != nil {
-		t.Fatalf("BuildChatTools() error = %v", err)
+		t.Fatalf("NewChatTools() error = %v", err)
 	}
 	var specs []toolspec.ToolSpec
 	for _, tl := range built {

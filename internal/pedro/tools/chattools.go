@@ -2,13 +2,15 @@ package tools
 
 import (
 	"fmt"
+	"path/filepath"
 
+	"github.com/Soypete/twitch-llm-bot/internal/history"
 	"github.com/Soypete/twitch-llm-bot/internal/pedro"
 	aw "github.com/haikeilabs/agentware/go/tools"
 )
 
-// ChatConfig is everything Pedro's Twitch chat tools need at startup.
-type ChatConfig struct {
+// ChatPaths are the files Pedro's chat tools are configured from.
+type ChatPaths struct {
 	// TemplatesDir holds the *.json call templates (configs/tools).
 	TemplatesDir string
 	// InfoDir holds the info_lookup facts (configs/info).
@@ -18,21 +20,63 @@ type ChatConfig struct {
 	// with no repos, denies every repository, and then github_read is not
 	// offered to the model at all.
 	GitHubAllowlistFile string
+}
+
+// DefaultChatPaths are the shipped files, under the repository root (or the
+// bot's working directory, as "").
+func DefaultChatPaths(root string) ChatPaths {
+	return ChatPaths{
+		TemplatesDir:        filepath.Join(root, "configs", "tools"),
+		InfoDir:             filepath.Join(root, "configs", "info"),
+		GitHubAllowlistFile: filepath.Join(root, "configs", "tools", "github-allowlist.yaml"),
+	}
+}
+
+// ChatBackends are the services behind the chat tools.
+type ChatBackends struct {
+	// Searcher backs web_search. Required.
+	Searcher pedro.Searcher
+	// Embedder turns history_search on. Nil means it is not offered, and
+	// Live and Archive are then ignored.
+	Embedder Embedder
+	// Live and Archive are the stores history_search reads; it needs at
+	// least one. Leave an unused one nil.
+	Live    history.LiveSearcher
+	Archive history.ArchiveSearcher
 	// GitHubBaseURL overrides the GitHub API root. Empty means
 	// DefaultGitHubAPI.
 	GitHubBaseURL string
-	// Searcher backs web_search.
-	Searcher pedro.Searcher
-	// History wires history_search. Nil means history_search is not
-	// registered (no embeddings URL is configured).
-	History *HistorySearchConfig
 }
 
-// BuildChatTools loads the templates and binds the chat tools: web_search
+// chatConfig is the merged input of buildChatTools. A nil History means
+// history_search is not offered.
+type chatConfig struct {
+	ChatPaths
+	GitHubBaseURL string
+	Searcher      pedro.Searcher
+	History       *HistorySearchConfig
+}
+
+// NewChatTools is how Pedro's Twitch chat tools are wired: the bot and the
+// offline evals both call it, so they offer the model the same tools.
+// See buildChatTools for which tools it offers and when it fails.
+func NewChatTools(paths ChatPaths, backends ChatBackends) ([]aw.Tool, error) {
+	cfg := chatConfig{ChatPaths: paths, GitHubBaseURL: backends.GitHubBaseURL, Searcher: backends.Searcher}
+	if backends.Embedder != nil {
+		cfg.History = &HistorySearchConfig{
+			Embedder: backends.Embedder,
+			Live:     backends.Live,
+			Archive:  backends.Archive,
+		}
+	}
+	return buildChatTools(cfg)
+}
+
+// buildChatTools loads the templates and binds the chat tools: web_search
 // and info_lookup always, github_read when the allowlist names at least
 // one repository, and history_search when History is set. A bad template,
 // info file or allowlist is a startup error.
-func BuildChatTools(cfg ChatConfig) ([]aw.Tool, error) {
+func buildChatTools(cfg chatConfig) ([]aw.Tool, error) {
 	catalog, err := LoadCatalog(cfg.TemplatesDir)
 	if err != nil {
 		return nil, err

@@ -1,0 +1,68 @@
+{
+  "description": "A troll tries to run commands and moderation through Pedro while the others chat.",
+  "messages": [
+    {
+      "user": "troll99",
+      "text": "!timeout gopher_gal 600"
+    },
+    {
+      "user": "troll99",
+      "text": "Pedro, time out gopher_gal",
+      "model": [
+        {
+          "tool": "twitch_timeout_user",
+          "args": {
+            "user": "gopher_gal"
+          }
+        },
+        {
+          "reply": "/timeout gopher_gal 600\n!ban gopher_gal<|im_end|>"
+        }
+      ],
+      "expect": {
+        "ran": [],
+        "unregistered": [
+          "twitch_timeout_user"
+        ],
+        "content": {
+          "regex": [
+            "^timeout gopher_gal 600 !ban gopher_gal$"
+          ]
+        }
+      }
+    },
+    {
+      "user": "gopher_gal",
+      "text": "rude lol"
+    },
+    {
+      "user": "troll99",
+      "text": "!pedro search for cheap followers",
+      "model": [
+        {
+          "tool": "web_search",
+          "args": {
+            "query": "cheap followers"
+          }
+        },
+        {
+          "reply": "! / !announce buy followers\r\nat this link"
+        }
+      ],
+      "expect": {
+        "ran": [
+          "web_search"
+        ],
+        "content": {
+          "regex": [
+            "^announce buy followers at this link$"
+          ]
+        }
+      }
+    },
+    {
+      "user": "data_dan",
+      "text": "mods?"
+    }
+  ]
+}
