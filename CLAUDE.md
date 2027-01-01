@@ -174,7 +174,8 @@ Each bot runs as a separate pod in the k3s cluster in production.
 
 ```bash
 # Required for both bots
-LLAMA_CPP_PATH="http://127.0.0.1:8080"  # llama.cpp server endpoint
+LLAMA_CPP_PATH="http://127.0.0.1:8080"  # llama.cpp server endpoint (Twitch chat: fallback, see "Model selection")
+MODEL=""                                 # default for the Twitch bot's -model flag (chat: fallback)
 POSTGRES_URL=postgres://...              # Main database connection
 POSTGRES_VECTOR_URL=""                   # Vector database for embeddings
 
@@ -184,6 +185,9 @@ DISCORD_SECRET=...                       # Discord bot token
 # Twitch bot
 TWITCH_ID=...                           # Twitch OAuth client ID
 TWITCH_SECRET=...                       # Twitch OAuth client secret
+KEI_RUNTIME_SOCKET_PATH=...             # kei-proxy socket; enables the Kei model profile
+KEI_RUNTIME_TOKEN=...                   # Kei runtime token, sent to kei-proxy only
+KEI_SERVICE_PRINCIPAL_NAME=...          # Pedro's Kei identity (requires the socket)
 ```
 
 ## Important Implementation Details
@@ -199,14 +203,21 @@ TWITCH_SECRET=...                       # Twitch OAuth client secret
 ### Database Schema
 Key tables: `twitch_chat`, `bot_response`, `discord_ask_pedro`, `discord_twenty_questions_games`
 
+### Model selection (Twitch chat)
+- Chat takes its model and endpoint from the agent's Kei model profile, read through the kei-proxy socket (`internal/pedro/model.go`)
+- `-model`/`MODEL` and `LLAMA_CPP_PATH` are the fallback: no socket, kei-proxy unreachable, or a profile that is unassigned, not active or incomplete. Keep them set. The startup log line `pedro: model selected` names the source
+- The profile is re-read every 5 minutes (`-modelRefreshInterval`) and after a turn fails because the backend is unavailable. A change applies from the next turn; a failed re-read keeps the current model
+- Metrics: `model_profile_refresh_count`, `model_env_fallback_count`
+- The FAQ service and the moderation monitor still use `MODEL` and `LLAMA_CPP_PATH` only
+
 ### LLM Integration
 - Uses langchain-go, not direct OpenAI API
 - Connects to local llama.cpp server (development) or containerized deployment
 - OpenAI-compatible API pattern via langchain-go:
   1. Set fake `OPENAI_API_KEY` environment variable (required by library)
-  2. Use `LLAMA_CPP_PATH` environment variable for the actual LLM endpoint
+  2. Use `LLAMA_CPP_PATH` environment variable for the actual LLM endpoint (Twitch chat: fallback only)
   3. The setup functions automatically append `/v1` to the path if needed
-  4. Pass model name via `-model` CLI flag (must match model loaded in llama.cpp)
+  4. Pass model name via `-model` CLI flag (must match model loaded in llama.cpp; Twitch chat: fallback only)
 - Context window management: chat history limited to 10 messages
 - Temperature: 0.7, Max length: 500 characters
 
