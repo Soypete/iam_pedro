@@ -58,19 +58,34 @@ type LiveStore interface {
 	// DeleteUser removes all live messages authored by user in this channel,
 	// matching the username case-insensitively (via NormalizeUser). It returns
 	// the number of messages removed.
+	//
+	// It is for rare moderation use, not a hot path: the Redis implementation
+	// scans every key in the database (see RedisLiveStore.DeleteUser for its
+	// cost and limits, such as vectors whose message hash was evicted first).
+	//
+	// On error it returns 0, but the work may be partly done: some of the
+	// user's messages may already be removed from the indexes while their
+	// hashes remain. Retrying DeleteUser completes it, because it finds the
+	// messages by their hashes, not by the indexes.
 	DeleteUser(ctx context.Context, channel, user string) (int, error)
 }
 
 // LiveSource is the read/clear subset of LiveStore that the Compactor uses.
 // Depending on this small interface keeps the Compactor decoupled from the
 // write-side (Add) and search-side (Search) of the live store.
+//
+// StreamMessages skips messages that have expired and prunes their stale index
+// entries as it reads. Pruning is best effort: a failed prune is logged, not
+// returned, so it never fails a read or a compaction.
 type LiveSource interface {
 	StreamMessages(ctx context.Context, channel, streamID string) ([]Message, error)
 	RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error
 }
 
-// LiveSearcher is the read-only search a history.search tool needs from the
-// live store, kept separate from the write-side interfaces.
+// LiveSearcher is the search a history.search tool needs from the live store,
+// kept separate from the write-side interfaces. Search skips messages that have
+// expired and prunes their stale index entries as it reads (best effort: a
+// failed prune is logged, not returned). It adds and changes no messages.
 type LiveSearcher interface {
 	Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Message, error)
 }

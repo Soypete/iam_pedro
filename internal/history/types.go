@@ -5,6 +5,7 @@
 package history
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -38,8 +39,8 @@ const Uncategorized ConceptID = "pedro:Uncategorized"
 
 // Message is a single live chat message.
 type Message struct {
-	ID        string      // unique message ID (e.g. a UUID)
-	Channel   string      // Twitch channel the message was sent in (e.g. "soypetetech")
+	ID        string      // unique message ID (e.g. a UUID); a key segment, see validKeySegment
+	Channel   string      // Twitch channel (e.g. "soypetetech"); a key segment, see validKeySegment
 	StreamID  string      // identifies the stream session the message belongs to
 	User      string      // username of the sender
 	Text      string      // message text
@@ -48,18 +49,58 @@ type Message struct {
 	Time      time.Time   // when the message was sent
 }
 
-// validateMessage checks that msg is well-formed for storage: it has an ID,
-// channel, and stream ID; a non-empty embedding of exactly dim dimensions (an
-// empty embedding is allowed and stored unsearchable, matching the archive);
+// redisGlobChars are the characters Redis treats as glob syntax in a SCAN
+// MATCH pattern. escapeGlob escapes them and validKeySegment rejects them.
+const redisGlobChars = "*?[]\\"
+
+// keySeparator separates the parts of a live-store key.
+const keySeparator = ":"
+
+// validKeySegment reports an error if value, used as one segment of a
+// live-store key, is empty or contains keySeparator or redisGlobChars. Message
+// channels and IDs are key segments. A ':' would let a per-channel SCAN reach
+// another channel's keys (a scan for channel "a" matches channel "a:b") and
+// would make an ID that DeleteUser's scan skips; glob characters would change
+// what MATCH selects. Twitch logins are [a-z0-9_] and message IDs are UUIDs, so
+// no real value is rejected. what names the segment in the error.
+func validKeySegment(what, value string) error {
+	if value == "" {
+		return fmt.Errorf("%s is required", what)
+	}
+	if i := strings.IndexAny(value, keySeparator+redisGlobChars); i >= 0 {
+		return fmt.Errorf("%s %q contains %q, which is not allowed", what, value, value[i])
+	}
+	return nil
+}
+
+// ErrInvalidChannel is returned (wrapped; match it with errors.Is) by every
+// live-store entry point given a channel that is empty or contains ':' or a
+// Redis glob character.
+var ErrInvalidChannel = errors.New("invalid channel")
+
+// validChannel checks a channel name with validKeySegment and wraps a failure
+// in ErrInvalidChannel. Every live-store entry point that takes a channel
+// checks it, so a channel's keys never overlap another's.
+func validChannel(channel string) error {
+	if err := validKeySegment("channel", channel); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidChannel, err)
+	}
+	return nil
+}
+
+// validateMessage checks that msg is well-formed for storage: it has an ID and
+// a channel that are valid key segments (see validKeySegment), and a stream ID;
+// a non-empty embedding of exactly dim dimensions (an empty embedding is
+// allowed and stored unsearchable, matching the archive);
 // and concept IDs that are all non-empty and valid. On success it rewrites
 // msg.Concepts with the canonical form, but on a clone (slices.Clone), so the
 // caller's original slice is left untouched.
 func validateMessage(msg *Message, dim int) error {
-	if msg.ID == "" {
-		return fmt.Errorf("message ID is required")
+	if err := validKeySegment("message ID", msg.ID); err != nil {
+		return err
 	}
-	if msg.Channel == "" {
-		return fmt.Errorf("message channel is required")
+	if err := validChannel(msg.Channel); err != nil {
+		return fmt.Errorf("message %s: %w", msg.ID, err)
 	}
 	if msg.StreamID == "" {
 		return fmt.Errorf("message stream ID is required")

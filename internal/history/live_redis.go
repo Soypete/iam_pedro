@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -21,6 +23,8 @@ const (
 	defaultLiveTTL = 48 * time.Hour
 	// keyPrefix namespaces all live-store keys.
 	keyPrefix = "pedro:live"
+	// scanCount is the COUNT hint DeleteUser passes to each SCAN call.
+	scanCount = 500
 )
 
 // redisClient is the subset of the go-redis client used by RedisLiveStore. It
@@ -34,6 +38,7 @@ type redisClient interface {
 	SAdd(ctx context.Context, key string, values ...interface{}) *redis.IntCmd
 	SMembers(ctx context.Context, key string) *redis.StringSliceCmd
 	SRem(ctx context.Context, key string, members ...interface{}) *redis.IntCmd
+	Scan(ctx context.Context, cursor uint64, match string, count int64) *redis.ScanCmd
 	VAdd(ctx context.Context, key, element string, val redis.Vector) *redis.BoolCmd
 	VRem(ctx context.Context, key, element string) *redis.BoolCmd
 	VSimWithArgs(ctx context.Context, key string, val redis.Vector, args *redis.VSimArgs) *redis.StringSliceCmd
@@ -52,6 +57,7 @@ type RedisLiveStore struct {
 	client redisClient
 	ttl    time.Duration
 	dim    int
+	logger *slog.Logger // logs best-effort failures, such as a failed prune
 }
 
 // NewRedisLiveStore returns a LiveStore backed by a standalone go-redis client.
@@ -69,7 +75,7 @@ func newStore(client redisClient, ttl time.Duration, dim int) *RedisLiveStore {
 	if ttl <= 0 {
 		ttl = defaultLiveTTL
 	}
-	return &RedisLiveStore{client: client, ttl: ttl, dim: dim}
+	return &RedisLiveStore{client: client, ttl: ttl, dim: dim, logger: slog.Default()}
 }
 
 // NewRedisLiveStoreFromURL connects to Redis at url (e.g.
@@ -146,8 +152,13 @@ func (s *RedisLiveStore) Add(ctx context.Context, msg Message) error {
 }
 
 // Search returns the most similar live messages in this channel to the query
-// embedding, up to limit. Only this channel's vector set is searched.
+// embedding, up to limit. Only this channel's vector set is searched. An ID
+// whose hash is missing is skipped and pruned (best effort) from the channel and
+// vector sets.
 func (s *RedisLiveStore) Search(ctx context.Context, channel string, embedding []float32, limit int) ([]Message, error) {
+	if err := validChannel(channel); err != nil {
+		return nil, err
+	}
 	if len(embedding) == 0 {
 		return nil, nil
 	}
@@ -160,22 +171,19 @@ func (s *RedisLiveStore) Search(ctx context.Context, channel string, embedding [
 		return nil, fmt.Errorf("vector search: %w", err)
 	}
 
-	msgs := make([]Message, 0, len(ids))
-	for _, id := range ids {
-		m, err := s.loadMessage(ctx, channel, id)
-		if err != nil {
-			if errors.Is(err, errMessageNotFound) {
-				continue // expired or missing; skip
-			}
-			return nil, err
-		}
-		msgs = append(msgs, m)
-	}
-	return msgs, nil
+	// The stream ID of a stale ID is unknown without its hash, so only the
+	// channel-wide sets are pruned.
+	return s.loadIndexed(ctx, channel, "", ids)
 }
 
-// StreamMessages returns all live messages for a stream, oldest first.
+// StreamMessages returns all live messages for a stream, oldest first. An ID
+// whose hash is missing is skipped and pruned (best effort) from the stream,
+// channel and vector sets; the Compactor reads through here, so compaction
+// prunes too.
 func (s *RedisLiveStore) StreamMessages(ctx context.Context, channel, streamID string) ([]Message, error) {
+	if err := validChannel(channel); err != nil {
+		return nil, err
+	}
 	if streamID == "" {
 		return nil, nil
 	}
@@ -185,16 +193,9 @@ func (s *RedisLiveStore) StreamMessages(ctx context.Context, channel, streamID s
 		return nil, fmt.Errorf("list stream ids: %w", err)
 	}
 
-	msgs := make([]Message, 0, len(ids))
-	for _, id := range ids {
-		m, err := s.loadMessage(ctx, channel, id)
-		if err != nil {
-			if errors.Is(err, errMessageNotFound) {
-				continue
-			}
-			return nil, err
-		}
-		msgs = append(msgs, m)
+	msgs, err := s.loadIndexed(ctx, channel, streamID, ids)
+	if err != nil {
+		return nil, err
 	}
 	sort.Slice(msgs, func(i, j int) bool { return msgs[i].Time.Before(msgs[j].Time) })
 	return msgs, nil
@@ -202,8 +203,12 @@ func (s *RedisLiveStore) StreamMessages(ctx context.Context, channel, streamID s
 
 // RemoveMessages removes exactly the live messages with the given IDs from
 // this stream. It does not re-read the stream, so a message added after the
-// caller's snapshot is taken is left untouched.
+// caller's snapshot is taken is left untouched. An invalid channel is an
+// error even when ids is empty.
 func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID string, ids []string) error {
+	if err := validChannel(channel); err != nil {
+		return err
+	}
 	if len(ids) == 0 {
 		return nil
 	}
@@ -211,16 +216,8 @@ func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID s
 	keys := make([]string, 0, len(ids))
 	for _, id := range ids {
 		keys = append(keys, msgKey(channel, id))
-		if err := s.client.VRem(ctx, vecKey(channel), id).Err(); err != nil {
-			return fmt.Errorf("remove from vector set: %w", err)
-		}
-		if err := s.client.SRem(ctx, channelSetKey(channel), id).Err(); err != nil {
-			return fmt.Errorf("remove from channel set: %w", err)
-		}
-		if streamID != "" {
-			if err := s.client.SRem(ctx, streamSetKey(channel, streamID), id).Err(); err != nil {
-				return fmt.Errorf("remove from stream set: %w", err)
-			}
+		if err := s.unindex(ctx, channel, streamID, id); err != nil {
+			return err
 		}
 	}
 
@@ -236,11 +233,32 @@ func (s *RedisLiveStore) RemoveMessages(ctx context.Context, channel, streamID s
 // DeleteUser removes all live messages authored by user in this channel,
 // matching the username case-insensitively (both sides go through
 // NormalizeUser). It returns the number of messages removed.
+//
+// It finds the messages by scanning the channel's message keys (SCAN with
+// MATCH and COUNT, never KEYS), not by reading the channel ID set. Under
+// allkeys-lru that set can be evicted while the hashes and vectors remain, and
+// the next Add recreates it holding only new IDs, so the set cannot show it
+// holds every message. Each of the user's messages has its hash deleted and its
+// ID removed from the vector, channel and stream sets.
+//
+// Limits:
+//   - A hash that is already gone (expired or evicted, including between the
+//     SCAN and the read) is skipped. DeleteUser does not prune its index
+//     entries; reads do that.
+//   - The author is recorded only in the hash. A vector entry whose hash was
+//     evicted first cannot be attributed to the user, so DeleteUser cannot find
+//     it. It stays until the vector set's TTL or a read prunes it.
+//   - SCAN walks every key in the Redis database and MATCH only filters what it
+//     returns, so the cost is O(keys in the database), not O(this channel's
+//     messages). DeleteUser is meant for rare moderation use, not a hot path.
 func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (int, error) {
+	if err := validChannel(channel); err != nil {
+		return 0, err
+	}
 	user = NormalizeUser(user)
-	ids, err := s.client.SMembers(ctx, channelSetKey(channel)).Result()
+	ids, err := s.scanMessageIDs(ctx, channel)
 	if err != nil {
-		return 0, fmt.Errorf("list channel ids: %w", err)
+		return 0, err
 	}
 
 	removed := 0
@@ -249,7 +267,7 @@ func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (
 		m, err := s.loadMessage(ctx, channel, id)
 		if err != nil {
 			if errors.Is(err, errMessageNotFound) {
-				continue
+				continue // expired since the scan returned it
 			}
 			return 0, err
 		}
@@ -257,16 +275,8 @@ func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (
 			continue
 		}
 		keys = append(keys, msgKey(channel, id))
-		if err := s.client.VRem(ctx, vecKey(channel), id).Err(); err != nil {
-			return 0, fmt.Errorf("remove from vector set: %w", err)
-		}
-		if err := s.client.SRem(ctx, channelSetKey(channel), id).Err(); err != nil {
-			return 0, fmt.Errorf("remove from channel set: %w", err)
-		}
-		if m.StreamID != "" {
-			if err := s.client.SRem(ctx, streamSetKey(channel, m.StreamID), id).Err(); err != nil {
-				return 0, fmt.Errorf("remove from stream set: %w", err)
-			}
+		if err := s.unindex(ctx, channel, m.StreamID, id); err != nil {
+			return 0, err
 		}
 		removed++
 	}
@@ -279,8 +289,110 @@ func (s *RedisLiveStore) DeleteUser(ctx context.Context, channel, user string) (
 	return removed, nil
 }
 
-// loadMessage reads a single message hash. A missing (expired) hash yields an
-// error so callers can skip it.
+// scanMessageIDs returns the IDs of every message hash in this channel, using
+// SCAN with a MATCH on the channel's message-key prefix, so only that channel's
+// keys come back. SCAN may return a key more than once; the IDs are deduplicated.
+// The caller has checked channel with validChannel, so it has no ':' and the
+// prefix cannot match another channel's keys. As a second guard, a scanned ID
+// containing ':' is skipped: it could only come from a key of some other
+// channel whose name starts with this one followed by ':'.
+func (s *RedisLiveStore) scanMessageIDs(ctx context.Context, channel string) ([]string, error) {
+	prefix := msgKey(channel, "")
+	match := escapeGlob(prefix) + "*"
+	seen := make(map[string]struct{})
+	var ids []string
+	var cursor uint64
+	for {
+		page, next, err := s.client.Scan(ctx, cursor, match, scanCount).Result()
+		if err != nil {
+			return nil, fmt.Errorf("scan channel messages: %w", err)
+		}
+		for _, key := range page {
+			id := strings.TrimPrefix(key, prefix)
+			if _, dup := seen[id]; dup || id == "" || strings.Contains(id, ":") {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+		if next == 0 {
+			return ids, nil
+		}
+		cursor = next
+	}
+}
+
+// escapeGlob escapes redisGlobChars in s, so a MATCH pattern matches s
+// literally.
+func escapeGlob(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(redisGlobChars, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// unindex removes id from the channel's vector set and channel ID set and, when
+// streamID is set, from that stream's ID set. It does not touch the message
+// hash. Redis drops a set when its last member is removed, so an emptied set
+// needs no cleanup.
+func (s *RedisLiveStore) unindex(ctx context.Context, channel, streamID, id string) error {
+	if err := s.client.VRem(ctx, vecKey(channel), id).Err(); err != nil {
+		return fmt.Errorf("remove from vector set: %w", err)
+	}
+	if err := s.client.SRem(ctx, channelSetKey(channel), id).Err(); err != nil {
+		return fmt.Errorf("remove from channel set: %w", err)
+	}
+	if streamID != "" {
+		if err := s.client.SRem(ctx, streamSetKey(channel, streamID), id).Err(); err != nil {
+			return fmt.Errorf("remove from stream set: %w", err)
+		}
+	}
+	return nil
+}
+
+// loadIndexed loads the messages for ids, which the caller read from one of
+// the channel's indexes, in order. Any load error other than a missing hash is
+// returned.
+//
+// An ID whose hash is missing is skipped, and after the loop its index entries
+// are pruned: the channel ID set and the vector set have their TTL refreshed on
+// every Add, so while a channel stays active they would otherwise keep the IDs
+// of messages that expired without being compacted. streamID, when set, also
+// prunes that stream's ID set. Add writes the hash and its index entries in one
+// MULTI/EXEC, so a missing hash means the message is gone, not half-written.
+//
+// Pruning is best effort: a failed prune is logged and the read still returns
+// its results, so a Redis hiccup on cleanup never fails a search or a
+// compaction. The stale ID stays indexed and is pruned on a later read.
+func (s *RedisLiveStore) loadIndexed(ctx context.Context, channel, streamID string, ids []string) ([]Message, error) {
+	msgs := make([]Message, 0, len(ids))
+	var stale []string
+	for _, id := range ids {
+		m, err := s.loadMessage(ctx, channel, id)
+		if err != nil {
+			if errors.Is(err, errMessageNotFound) {
+				stale = append(stale, id)
+				continue
+			}
+			return nil, err
+		}
+		msgs = append(msgs, m)
+	}
+	for _, id := range stale {
+		if err := s.unindex(ctx, channel, streamID, id); err != nil {
+			s.logger.WarnContext(ctx, "prune stale live message id",
+				"channel", channel, "stream_id", streamID, "id", id, "error", err)
+		}
+	}
+	return msgs, nil
+}
+
+// loadMessage reads a single message hash. A missing (expired) hash yields
+// errMessageNotFound so callers can skip it and prune its index entries.
 func (s *RedisLiveStore) loadMessage(ctx context.Context, channel, id string) (Message, error) {
 	fields, err := s.client.HGetAll(ctx, msgKey(channel, id)).Result()
 	if err != nil {
