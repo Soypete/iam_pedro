@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Soypete/twitch-llm-bot/metrics"
@@ -105,13 +106,16 @@ const DefaultTurnTimeout = 30 * time.Second
 // Config configures an Agent.
 type Config struct {
 	// ModelEndpoint is the base URL of an OpenAI-compatible endpoint
-	// (LLAMA_CPP_PATH). Required unless Backend is set.
-	ModelEndpoint string
-	// ModelName is the model loaded on the endpoint. Required unless
+	// (LLAMA_CPP_PATH). With ModelName it is the fallback for the Kei model
+	// profile; both are required unless the profile is usable at startup or
 	// Backend is set.
+	ModelEndpoint string
+	// ModelName is the model loaded on ModelEndpoint.
 	ModelName string
 	// SocketPath is the kei-proxy runtime socket. Empty means the
-	// KEI_RUNTIME_SOCKET_PATH environment variable.
+	// KEI_RUNTIME_SOCKET_PATH environment variable. When a socket is
+	// configured, New takes the model from the agent's Kei model profile
+	// first (see KeiModelSource).
 	SocketPath string
 	// ServicePrincipal is the name of the Kei service principal Pedro runs
 	// as. Empty means the KEI_SERVICE_PRINCIPAL_NAME environment variable.
@@ -163,8 +167,8 @@ type Config struct {
 	// middleware.NewInMemoryAuditor().
 	Auditor middleware.Auditor
 
-	// Backend, when set, is used as-is instead of building one from
-	// ModelEndpoint and ModelName. Intended for tests.
+	// Backend, when set, is used as-is: no model source is read and
+	// WatchModel does nothing. Intended for tests.
 	Backend llm.Backend
 	// KeiClient, when set, is used as-is as the Kei authorization client.
 	// Intended for tests: the real registry and Kei proxy evaluator are
@@ -178,7 +182,12 @@ type Config struct {
 // Agent is Pedro's agent stack: a backend, an inference executor, and an
 // audited tool client governed by Kei.
 type Agent struct {
-	exec        executor.Executor
+	// active is the model the next turn uses; see model.go.
+	active       atomic.Pointer[activeModel]
+	profile      ModelSource // nil without a kei-proxy socket
+	buildModel   func(ModelConfig, string) (*activeModel, error)
+	modelRecheck chan struct{}
+
 	reasoning   *reasoning.Adapter
 	subject     string
 	source      string
@@ -194,11 +203,13 @@ type Agent struct {
 	maxBackoff      time.Duration
 }
 
-// New builds an Agent from cfg. When Kei (kei-proxy) is unreachable, every
-// tool call is denied but Chat still works without tools. New does not
-// register the SpecTool manifest with kei-proxy: the caller does that with
-// RegisterTools, and until it succeeds Kei denies those tools as
-// unregistered.
+// New builds an Agent from cfg. The model comes from the agent's Kei model
+// profile when a kei-proxy socket is configured and the profile is usable,
+// else from ModelEndpoint and ModelName; WatchModel keeps it current. When
+// Kei (kei-proxy) is unreachable, every tool call is denied but Chat still
+// works without tools. New does not register the SpecTool manifest with
+// kei-proxy: the caller does that with RegisterTools, and until it succeeds
+// Kei denies those tools as unregistered.
 func New(cfg Config, opts ...Option) (*Agent, error) {
 	for _, opt := range opts {
 		if opt.apply != nil {
@@ -249,25 +260,6 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 		reasoningOpts = *cfg.Reasoning
 	}
 
-	var backend llm.Backend
-	if cfg.Backend != nil {
-		backend = cfg.Backend
-	} else {
-		if cfg.ModelEndpoint == "" {
-			return nil, errors.New("pedro: ModelEndpoint is required")
-		}
-		if cfg.ModelName == "" {
-			return nil, errors.New("pedro: ModelName is required")
-		}
-		b, err := llm.NewBackend(llm.Config{BaseURL: cfg.ModelEndpoint, Model: cfg.ModelName})
-		if err != nil {
-			return nil, fmt.Errorf("pedro: create llm backend: %w", err)
-		}
-		backend = b
-	}
-	// Tag backend errors so an outage stays an infrastructure failure.
-	backend = backendTagger{inner: backend}
-
 	registry := tools.NewToolRegistry()
 	var specs []toolspec.ToolSpec
 	for _, t := range cfg.Tools {
@@ -316,11 +308,7 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 			if registrar == nil && ac.Socket != nil {
 				registrar = toolsync.SocketRegistrar{Client: ac.Socket}
 			}
-			socketPath := cfg.SocketPath
-			if socketPath == "" {
-				socketPath = os.Getenv(runtimesocket.SocketPathEnv)
-			}
-			cfg.Logger.Info("pedro: kei authorization via kei-proxy runtime socket", "socket", socketPath)
+			cfg.Logger.Info("pedro: kei authorization via kei-proxy runtime socket", "socket", configuredSocketPath(cfg))
 		default:
 			cfg.Logger.Warn("pedro: kei authorization via the deprecated kei-proxy subprocess; run the kei-proxy daemon and set KEI_RUNTIME_SOCKET_PATH")
 		}
@@ -341,19 +329,23 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 		WithPolicy(policy).
 		WithAuditor(auditor)
 
-	exec := executor.NewInferenceExecutor(executor.InferenceExecutorConfig{
-		Backend:  backend,
-		Registry: registry,
-		// The model only ever sees a generic "tool unavailable" for any
-		// failed tool result; the detail stays in the audit record and
-		// the logs.
-		ToolExec:      genericFailExecutor{inner: toolClient, logger: cfg.Logger},
-		Formatter:     toolformat.GetFormatter(backend.ModelName()),
-		MaxIterations: maxIterations,
-	})
+	newExecutor := func(backend llm.Backend) executor.Executor {
+		// Tag backend errors so an outage stays an infrastructure failure.
+		backend = backendTagger{inner: backend}
+		return executor.NewInferenceExecutor(executor.InferenceExecutorConfig{
+			Backend:  backend,
+			Registry: registry,
+			// The model only ever sees a generic "tool unavailable" for any
+			// failed tool result; the detail stays in the audit record and
+			// the logs.
+			ToolExec:      genericFailExecutor{inner: toolClient, logger: cfg.Logger},
+			Formatter:     toolformat.GetFormatter(backend.ModelName()),
+			MaxIterations: maxIterations,
+		})
+	}
 
-	return &Agent{
-		exec:            exec,
+	agent := &Agent{
+		modelRecheck:    make(chan struct{}, 1),
 		reasoning:       reasoning.New(reasoningOpts),
 		subject:         subject,
 		source:          source,
@@ -365,7 +357,46 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 		registerTimeout: positiveOr(cfg.ToolRegisterTimeout, DefaultToolRegisterTimeout),
 		minBackoff:      positiveOr(cfg.ToolRegisterMinBackoff, DefaultToolRegisterMinBackoff),
 		maxBackoff:      positiveOr(cfg.ToolRegisterMaxBackoff, DefaultToolRegisterMaxBackoff),
-	}, nil
+	}
+	if cfg.Backend != nil {
+		agent.active.Store(&activeModel{
+			config: ModelConfig{Model: cfg.Backend.ModelName()},
+			source: "injected",
+			exec:   newExecutor(cfg.Backend),
+		})
+		return agent, nil
+	}
+
+	agent.buildModel = func(mc ModelConfig, source string) (*activeModel, error) {
+		backend, err := llm.NewBackend(llm.Config{BaseURL: mc.Endpoint, Model: mc.Model})
+		if err != nil {
+			return nil, fmt.Errorf("pedro: create llm backend: %w", err)
+		}
+		return &activeModel{config: mc, source: source, exec: newExecutor(backend)}, nil
+	}
+	if socketPath := configuredSocketPath(cfg); socketPath != "" {
+		agent.profile = KeiModelSource{Reader: &runtimesocket.Client{SocketPath: socketPath}}
+	}
+	env := EnvModelSource{Model: cfg.ModelName, Endpoint: cfg.ModelEndpoint}
+	modelConfig, modelSource, err := startupModel(context.Background(), agent.profile, env, cfg.Logger)
+	if err != nil {
+		return nil, err
+	}
+	active, err := agent.buildModel(modelConfig, modelSource)
+	if err != nil {
+		return nil, err
+	}
+	agent.active.Store(active)
+	return agent, nil
+}
+
+// configuredSocketPath is the kei-proxy runtime socket Pedro was given:
+// cfg.SocketPath, else KEI_RUNTIME_SOCKET_PATH. Empty means none.
+func configuredSocketPath(cfg Config) string {
+	if cfg.SocketPath != "" {
+		return cfg.SocketPath
+	}
+	return os.Getenv(runtimesocket.SocketPathEnv)
 }
 
 // Option adjusts a Config before New builds the agent. Options let a
@@ -431,7 +462,9 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 		Metadata:  metadata,
 	}
 
-	result, err := a.exec.Execute(ctx, executor.ExecuteRequest{
+	// Loaded once: a model swap applies from the next turn, never mid-turn.
+	model := a.active.Load()
+	result, err := model.exec.Execute(ctx, executor.ExecuteRequest{
 		SystemPrompt: req.SystemPrompt,
 		UserMessage:  req.UserMessage,
 		History:      req.History,
@@ -442,6 +475,8 @@ func (a *Agent) Chat(ctx context.Context, req ChatRequest) (string, error) {
 			return "", turnError(ctx)
 		}
 		if errors.Is(err, ErrBackendUnavailable) {
+			// The endpoint may have moved: re-read the model profile now.
+			a.requestModelRecheck()
 			return "", err
 		}
 		return "", fmt.Errorf("%w: %w", ErrModelOutput, err)

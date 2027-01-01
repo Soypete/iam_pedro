@@ -30,6 +30,10 @@ var (
 	// Tool manifest registration with kei-proxy, one count per attempt.
 	ToolRegistrationSuccessCount = expvar.NewInt("tool_registration_success_count")
 	ToolRegistrationFailCount    = expvar.NewInt("tool_registration_fail_count")
+	// Kei model profile: successful reads (startup and re-reads), and
+	// startups that used MODEL and LLAMA_CPP_PATH instead.
+	ModelProfileRefreshCount = expvar.NewInt("model_profile_refresh_count")
+	ModelEnvFallbackCount    = expvar.NewInt("model_env_fallback_count")
 
 	// Moderation metrics (expvar)
 	ModActionTotal    = expvar.NewInt("mod_action_total")
@@ -97,6 +101,8 @@ func SetupServer() *Server {
 	FAQCheckFailCount.Set(0)
 	ToolRegistrationSuccessCount.Set(0)
 	ToolRegistrationFailCount.Set(0)
+	ModelProfileRefreshCount.Set(0)
+	ModelEnvFallbackCount.Set(0)
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(
@@ -125,6 +131,8 @@ func SetupServer() *Server {
 				"faq_check_fail_count":            prometheus.NewDesc("faq_check_fail_count", "number of FAQ check failures", nil, nil),
 				"tool_registration_success_count": prometheus.NewDesc("tool_registration_success_count", "number of tool manifest registrations kei-proxy accepted", nil, nil),
 				"tool_registration_fail_count":    prometheus.NewDesc("tool_registration_fail_count", "number of failed tool manifest registration attempts", nil, nil),
+				"model_profile_refresh_count":     prometheus.NewDesc("model_profile_refresh_count", "number of successful kei model profile reads", nil, nil),
+				"model_env_fallback_count":        prometheus.NewDesc("model_env_fallback_count", "number of startups that took the model from the environment instead of the kei model profile", nil, nil),
 			},
 		),
 		// Register moderation metrics
