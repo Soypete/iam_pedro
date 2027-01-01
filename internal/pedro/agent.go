@@ -342,8 +342,12 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 			Registry: registry,
 			// The model only ever sees a generic "tool unavailable" for any
 			// failed tool result; the detail stays in the audit record and
-			// the logs.
-			ToolExec:      genericFailExecutor{inner: toolClient, logger: cfg.Logger},
+			// the logs. A tool can run other tools, but only through the
+			// same governed client.
+			ToolExec: delegatingExecutor{
+				inner:      genericFailExecutor{inner: toolClient, logger: cfg.Logger},
+				delegation: Delegation{Tools: toolClient, Model: backend},
+			},
 			Formatter:     toolformat.GetFormatter(backend.ModelName()),
 			MaxIterations: maxIterations,
 		})
