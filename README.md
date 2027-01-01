@@ -28,7 +28,9 @@ The Twitch bot takes its chat model from its Kei model profile, so kei-proxy mus
 - `KEI_RUNTIME_SOCKET_PATH`: absolute path of the kei-proxy runtime socket
 - `KEI_RUNTIME_TOKEN`: the Kei runtime token. Export it from your secret manager; never write it to a file or put its value on a command line
 
-The bot exits at startup if either is missing or Kei serves no active profile.
+Optionally export `KEI_SERVICE_PRINCIPAL_NAME`, the name of the Kei service principal Pedro runs as. `test-local.sh` passes it on when it is set.
+
+The bot exits at startup if either required setting is missing or Kei serves no active profile.
 
 `./test-local.sh twitch` checks both settings, then builds the image and runs it with the socket mounted. It also needs `MODEL`, `LLAMA_CPP_PATH`, `TWITCH_ID`, `TWITCH_SECRET` and `POSTGRES_URL`.
 

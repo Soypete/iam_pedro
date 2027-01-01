@@ -107,6 +107,7 @@ elif [ "$SERVICE" = "twitch" ]; then
         --mount "type=bind,source=$KEI_RUNTIME_SOCKET_PATH,target=$KEI_RUNTIME_SOCKET_PATH" \
         -e KEI_RUNTIME_SOCKET_PATH \
         -e KEI_RUNTIME_TOKEN \
+        -e KEI_SERVICE_PRINCIPAL_NAME \
         -e TWITCH_ID="$TWITCH_ID" \
         -e TWITCH_SECRET \
         -e POSTGRES_URL \
