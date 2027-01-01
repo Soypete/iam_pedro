@@ -14,7 +14,8 @@ chart then sets every `KEI_RUNTIME_*` variable and refuses to render if
 1. Create the OpenBao role `pedro-twitch` with `scripts/kei/setup-openbao-roles.sh`
    in pedro-ops. It works only for namespace `chatbot`.
 2. In one change, set `twitchBot.image.tag` to an image that contains kei-proxy
-   and `twitchBot.kei.enabled` to `true`. Neither works without the other. To go
+   and reads `KEI_RUNTIME_TOKEN_FILE` (built from iam_pedro#144 or later; #141
+   alone is not enough), and `twitchBot.kei.enabled` to `true`. Neither works without the other. To go
    back, change both back together.
 
 ### Rotate the token
@@ -31,7 +32,7 @@ kubectl rollout restart deployment/pedro-twitch -n chatbot
 - The `vault-agent-init` container fails: OpenBao refused the role or the path
   `secret/apps/kei/pedro-twitch`.
 - The bot logs `KEI_RUNTIME_TOKEN is not set`: the secret has no
-  `kei_runtime_token` key.
+  `kei_runtime_token` key, or the image was built before iam_pedro#144.
 - The bot logs `cannot read KEI_RUNTIME_TOKEN_FILE`: the injector did not run.
 
 ### State volume

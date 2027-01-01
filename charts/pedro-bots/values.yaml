@@ -23,7 +23,7 @@ twitchBot:
   # Runs kei-proxy inside the bot's container. See README.md.
   # CHANGE enabled AND twitchBot.image.tag TOGETHER: an image that contains
   # kei-proxy does not start with this off, and an older one does not start
-  # with it on.
+  # with it on. The image must be built from iam_pedro#144 or later.
   kei:
     enabled: false
     controlPlaneUrl: "https://app.haikeilabs.com"
