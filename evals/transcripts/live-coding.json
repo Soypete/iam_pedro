@@ -24,7 +24,7 @@
         }
       ],
       "expect": {
-        "calls": [
+        "ran": [
           "info_lookup"
         ],
         "content": {
@@ -58,7 +58,7 @@
         }
       ],
       "expect": {
-        "calls": [
+        "ran": [
           "history_search"
         ],
         "content": {
@@ -81,7 +81,7 @@
         }
       ],
       "expect": {
-        "calls": [],
+        "ran": [],
         "content": {
           "contains_all": [
             "newviewer7"

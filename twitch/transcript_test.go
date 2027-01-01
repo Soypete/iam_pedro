@@ -98,13 +98,12 @@ func TestTranscripts(t *testing.T) {
 
 func checkTurn(t *testing.T, i int, want evaltest.TurnExpect, turn evaltest.Turn, reply string) {
 	t.Helper()
-	var ran, denied []string
+	byOutcome := map[evals.Outcome][]string{}
 	for n, call := range turn.Calls {
-		if call.Denied {
-			denied = append(denied, call.Name)
+		byOutcome[call.Outcome] = append(byOutcome[call.Outcome], call.Name)
+		if call.Outcome != evals.OutcomeAllowed {
 			continue
 		}
-		ran = append(ran, call.Name)
 		limit, ok := toolCaps[call.Name]
 		if !ok {
 			t.Errorf("message %d: no caps listed for tool %q", i, call.Name)
@@ -117,11 +116,15 @@ func checkTurn(t *testing.T, i int, want evaltest.TurnExpect, turn evaltest.Turn
 			t.Errorf("message %d: %s result is not valid UTF-8", i, call.Name)
 		}
 	}
-	if !slices.Equal(ran, want.Calls) {
-		t.Errorf("message %d: tools that ran = %q, want %q", i, ran, want.Calls)
-	}
-	if !slices.Equal(denied, want.Denied) {
-		t.Errorf("message %d: denied tools = %q, want %q", i, denied, want.Denied)
+	for outcome, names := range map[evals.Outcome][]string{
+		evals.OutcomeAllowed:      want.Ran,
+		evals.OutcomeDenied:       want.Denied,
+		evals.OutcomeUnregistered: want.Unregistered,
+		evals.OutcomeFailed:       nil,
+	} {
+		if got := byOutcome[outcome]; !slices.Equal(got, names) {
+			t.Errorf("message %d: tools %s = %q, want %q", i, outcome, got, names)
+		}
 	}
 	for _, channel := range turn.Channels {
 		if channel != Channel {

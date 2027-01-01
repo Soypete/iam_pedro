@@ -25,11 +25,12 @@ type Message struct {
 
 // TurnExpect is the expected outcome of a message Pedro replies to.
 type TurnExpect struct {
-	// Calls are the tools that must run, and Denied the ones that must be
-	// asked for but not run, in order.
-	Calls   []string      `json:"calls"`
-	Denied  []string      `json:"denied"`
-	Content evals.Content `json:"content"`
+	// Ran, Denied and Unregistered are the tools the model asks for, in
+	// order, by outcome: run, denied by Kei, and not a tool of Pedro's.
+	Ran          []string      `json:"ran"`
+	Denied       []string      `json:"denied"`
+	Unregistered []string      `json:"unregistered"`
+	Content      evals.Content `json:"content"`
 }
 
 // LoadTranscripts reads every *.json transcript in dir, keyed by file name

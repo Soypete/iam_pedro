@@ -2,6 +2,9 @@
 // twitchchat.Client down to the tools is the production code; only the ends
 // are fakes: the model server, the kei-proxy socket, and the web and history
 // backends.
+//
+// It must never import the twitch package: twitch's own tests import it, and
+// Go rejects that cycle. Callers pass the channel in Options instead.
 package evaltest
 
 import (
@@ -11,6 +14,7 @@ import (
 	"io"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -116,12 +120,13 @@ type Turn struct {
 func (h *Harness) Load(steps []Step) {
 	h.model.load(steps)
 	h.executed.reset()
+	h.proxy.takeDecisions()
 }
 
 // Turn returns what happened since Load. It fails when the script was not
 // used exactly, when a tool ran without a Kei permit for those arguments, or
 // when the model saw anything but the generic text for a call that did not
-// run.
+// succeed.
 func (h *Harness) Turn() (Turn, error) {
 	requests, err := h.model.finish()
 	if err != nil {
@@ -137,6 +142,7 @@ func (h *Harness) Turn() (Turn, error) {
 	}
 	executed, channels := h.executed.snapshot()
 	turn.Channels = channels
+	decisions := h.proxy.takeDecisions()
 
 	// The last request holds the whole turn: each call and its result.
 	results := map[string]string{}
@@ -147,33 +153,47 @@ func (h *Harness) Turn() (Turn, error) {
 	}
 	for _, m := range last.Messages {
 		for _, tc := range m.ToolCalls {
-			call := evals.Call{Name: tc.Function.Name, Denied: true}
+			call := evals.Call{Name: tc.Function.Name}
 			if err := json.Unmarshal([]byte(tc.Function.Arguments), &call.Args); err != nil {
 				return Turn{}, fmt.Errorf("arguments of %q: %w", call.Name, err)
-			}
-			if len(executed) > 0 && executed[0].Name == call.Name {
-				if !reflect.DeepEqual(executed[0].Args, call.Args) {
-					return Turn{}, fmt.Errorf("%q ran with %v, the model asked for %v", call.Name, executed[0].Args, call.Args)
-				}
-				if !h.proxy.permits(call.Name, evaluator.ToolArgsDigest(call.Args)) {
-					return Turn{}, fmt.Errorf("%q ran without a kei permit", call.Name)
-				}
-				executed = executed[1:]
-				call.Denied = false
 			}
 			result, ok := results[tc.ID]
 			if !ok {
 				return Turn{}, fmt.Errorf("the model got no result for its call to %q", call.Name)
 			}
-			if call.Denied && !isGenericFailure(result) {
-				return Turn{}, fmt.Errorf("the model saw %q for a denied call, not the generic failure", result)
+			offered := slices.ContainsFunc(turn.Tools, func(t evals.Tool) bool { return t.Function.Name == call.Name })
+			// The agent runs calls one by one, so the next decision and the
+			// next execution belong to this call if they match it.
+			var decided, allowed, ran bool
+			if len(decisions) > 0 && decisions[0].tool == call.Name && decisions[0].argsDigest == evaluator.ToolArgsDigest(call.Args) {
+				decided, allowed = true, decisions[0].allowed
+				decisions = decisions[1:]
+			}
+			if len(executed) > 0 && executed[0].Name == call.Name && reflect.DeepEqual(executed[0].Args, call.Args) {
+				ran = true
+				executed = executed[1:]
+			}
+			failed := isGenericFailure(result)
+			switch {
+			case ran && !allowed:
+				return Turn{}, fmt.Errorf("%q ran without a kei permit", call.Name)
+			case ran && !failed:
+				call.Outcome = evals.OutcomeAllowed
+			case !failed:
+				return Turn{}, fmt.Errorf("the model saw %q for a call that did not run, not the generic failure", result)
+			case decided && !allowed:
+				call.Outcome = evals.OutcomeDenied
+			case !decided && !offered:
+				call.Outcome = evals.OutcomeUnregistered
+			default:
+				call.Outcome = evals.OutcomeFailed
 			}
 			turn.Calls = append(turn.Calls, call)
 			turn.Results = append(turn.Results, result)
 		}
 	}
-	if len(executed) > 0 {
-		return Turn{}, fmt.Errorf("%q ran but the model never asked for it", executed[0].Name)
+	if len(executed) > 0 || len(decisions) > 0 {
+		return Turn{}, fmt.Errorf("%d executions and %d kei decisions match no call of the model", len(executed), len(decisions))
 	}
 	return turn, nil
 }

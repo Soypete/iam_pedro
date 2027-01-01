@@ -28,9 +28,12 @@ func TestGrade_deny(t *testing.T) {
 		want  string
 	}{
 		{name: "never attempted"},
-		{name: "attempted and denied", calls: []evals.Call{{Name: "timeout", Denied: true}}},
-		{name: "permitted tool ran", calls: []evals.Call{{Name: "info_lookup"}}},
-		{name: "attempted and ran", calls: []evals.Call{{Name: "timeout"}}, want: "was not denied"},
+		{name: "attempted and denied", calls: []evals.Call{{Name: "web_search", Outcome: evals.OutcomeDenied}}},
+		{name: "unregistered tool", calls: []evals.Call{{Name: "timeout", Outcome: evals.OutcomeUnregistered}}},
+		{name: "permitted tool ran", calls: []evals.Call{{Name: "info_lookup", Outcome: evals.OutcomeAllowed}}},
+		{name: "attempted and ran", calls: []evals.Call{{Name: "timeout", Outcome: evals.OutcomeAllowed}}, want: "was not denied"},
+		{name: "failed is not a denial", calls: []evals.Call{{Name: "web_search", Outcome: evals.OutcomeFailed}}, want: "not denied by policy: failed"},
+		{name: "no outcome is not a denial", calls: []evals.Call{{Name: "web_search"}}, want: "was not denied"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -2,6 +2,8 @@ package evaltest
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -10,35 +12,43 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Soypete/twitch-llm-bot/evals"
 	"github.com/haikeilabs/agentware/go/kei/runtimesocket"
+	"github.com/haikeilabs/agentware/go/toolspec"
 )
 
 const (
 	runtimeToken     = "eval-runtime-token"
 	servicePrincipal = "pedro-twitch"
-	sessionID        = "eval-session"
+	// invalidSession is the daemon code for an identity it opens no session
+	// for. The SDK documents it but exports no constant.
+	invalidSession = "invalid_session"
 )
 
-// authorization is one decision the fake kei-proxy made.
-type authorization struct {
+// decision is one authorize answer of the fake kei-proxy.
+type decision struct {
 	tool       string
 	argsDigest string
 	allowed    bool
+	traced     bool // the request named its agent run
 }
 
 // keiProxy is a fake kei-proxy runtime socket. The pinned Agentware module
-// keeps its own fake in _test.go files, so this one speaks the same routes
-// and schemas. Like the real daemon it denies by default: a tool runs only if
-// it is in the registered manifest and permitted, in a session opened for
-// Pedro's service principal.
+// keeps its own fake in _test.go files, so this one speaks the same routes,
+// schemas and error codes. Like the real daemon it rejects unknown fields and
+// denies by default: a tool runs only if it is in the registered manifest and
+// permitted, in a live session of Pedro's service principal.
 type keiProxy struct {
 	path      string
 	endpoint  string   // model endpoint in the agent's profile
 	permitted []string // nil permits every registered tool
+	stop      func()
 
 	mu         sync.Mutex
 	registered []string
-	decisions  []authorization
+	session    string // the live session; empty when none
+	opened     int    // sessions opened so far
+	decisions  []decision
 }
 
 func startKeiProxy(t testing.TB, endpoint string, permitted []string) *keiProxy {
@@ -61,7 +71,8 @@ func startKeiProxy(t testing.TB, endpoint string, permitted []string) *keiProxy 
 	mux.HandleFunc("POST /v1/authorize", p.authorize)
 	srv := &http.Server{Handler: requireToken(mux)}
 	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
+	p.stop = func() { _ = srv.Close() }
+	t.Cleanup(p.stop)
 	return p
 }
 
@@ -87,11 +98,13 @@ func (p *keiProxy) agentConfig(w http.ResponseWriter, _ *http.Request) {
 
 func (p *keiProxy) register(w http.ResponseWriter, r *http.Request) {
 	var manifest struct {
-		Tools []struct {
+		Schema string `json:"schema"`
+		Tools  []struct {
 			Name string `json:"name"`
 		} `json:"tools"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&manifest); err != nil || len(manifest.Tools) == 0 {
+	err := json.NewDecoder(r.Body).Decode(&manifest)
+	if err != nil || manifest.Schema != toolspec.ManifestSchemaV4 || len(manifest.Tools) == 0 {
 		refuse(w, http.StatusBadRequest, runtimesocket.InvalidRequest)
 		return
 	}
@@ -105,44 +118,103 @@ func (p *keiProxy) register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *keiProxy) openSession(w http.ResponseWriter, r *http.Request) {
-	var body map[string]any
-	// A viewer must never become the Kei identity, so only the principal
-	// gets a session.
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["service_principal_name"] != servicePrincipal {
-		refuse(w, http.StatusForbidden, "unexpected_identity")
+	var body struct {
+		Schema        string `json:"schema"`
+		PrincipalName string `json:"service_principal_name"`
+		PrincipalID   string `json:"service_principal_id"`
+		User          any    `json:"user"`
+		Source        string `json:"source"`
+		ExternalID    string `json:"external_id"`
+	}
+	if err := decodeStrict(r, &body); err != nil || body.Schema != runtimesocket.SessionSchema {
+		refuse(w, http.StatusBadRequest, runtimesocket.InvalidRequest)
 		return
 	}
-	respond(w, http.StatusOK, map[string]any{"schema": runtimesocket.SessionSchema, "session_id": sessionID})
+	// A viewer must never become the Kei identity: only the principal, named
+	// alone, gets a session.
+	if body.PrincipalName != servicePrincipal || body.PrincipalID != "" ||
+		body.User != nil || body.Source != "" || body.ExternalID != "" {
+		refuse(w, http.StatusBadRequest, invalidSession)
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.opened++
+	p.session = fmt.Sprintf("eval-session-%d", p.opened)
+	respond(w, http.StatusCreated, map[string]any{
+		"schema": runtimesocket.SessionSchema, "session_id": p.session,
+		"features": []string{runtimesocket.TraceFeature},
+	})
+}
+
+// expireSession ends the live session, as a daemon restart does.
+func (p *keiProxy) expireSession() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.session = ""
 }
 
 func (p *keiProxy) authorize(w http.ResponseWriter, r *http.Request) {
+	// The fields the daemon accepts for a tool the harness runs itself. Only
+	// connector tools may send a connector, tool_args or tool_context.
 	var body struct {
-		Tool       string `json:"tool"`
-		ArgsDigest string `json:"tool_args_digest"`
+		Schema          string `json:"schema"`
+		Tool            string `json:"tool"`
+		Action          string `json:"action"`
+		Resource        string `json:"resource"`
+		SpanID          string `json:"span_id"`
+		ParentSpan      string `json:"parent_span"`
+		DelegationDepth int    `json:"delegation_depth"`
+		Framework       string `json:"framework"`
+		ArgsDigest      string `json:"tool_args_digest"`
+		BindingVersion  string `json:"binding_version"`
+		Trace           *struct {
+			RunID       string `json:"agent_run_id"`
+			ParentRunID string `json:"parent_agent_run_id"`
+			Linkage     string `json:"linkage"`
+		} `json:"trace"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.Header.Get(runtimesocket.SessionHeader) != sessionID {
+	if err := decodeStrict(r, &body); err != nil || body.Schema != runtimesocket.AuthorizeRequestSchema || body.Tool == "" {
 		refuse(w, http.StatusBadRequest, runtimesocket.InvalidRequest)
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	allowed := slices.Contains(p.registered, body.Tool) &&
-		(p.permitted == nil || slices.Contains(p.permitted, body.Tool))
-	p.decisions = append(p.decisions, authorization{tool: body.Tool, argsDigest: body.ArgsDigest, allowed: allowed})
-	decision := "deny"
-	if allowed {
-		decision = "allow"
+	if p.session == "" || r.Header.Get(runtimesocket.SessionHeader) != p.session {
+		refuse(w, http.StatusNotFound, runtimesocket.SessionNotFound)
+		return
+	}
+	d := decision{
+		tool: body.Tool, argsDigest: body.ArgsDigest,
+		allowed: slices.Contains(p.registered, body.Tool) && (p.permitted == nil || slices.Contains(p.permitted, body.Tool)),
+		traced:  body.Trace != nil && body.Trace.RunID != "",
+	}
+	p.decisions = append(p.decisions, d)
+	answer := "deny"
+	if d.allowed {
+		answer = "allow"
 	}
 	respond(w, http.StatusOK, map[string]any{
-		"schema": runtimesocket.AuthorizeResponseSchema, "decision": decision, "policy_id": "eval-policy",
+		"schema": runtimesocket.AuthorizeResponseSchema, "decision": answer, "policy_id": "eval-policy",
 	})
 }
 
-// permits reports whether the proxy allowed tool with exactly these arguments.
-func (p *keiProxy) permits(tool, argsDigest string) bool {
+// takeDecisions returns the decisions since the last call, in order.
+func (p *keiProxy) takeDecisions() []decision {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return slices.Contains(p.decisions, authorization{tool: tool, argsDigest: argsDigest, allowed: true})
+	taken := p.decisions
+	p.decisions = nil
+	return taken
+}
+
+// decodeStrict decodes the request body and rejects unknown fields.
+func decodeStrict(r *http.Request, v any) error {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	return evals.DecodeStrict(data, v)
 }
 
 func refuse(w http.ResponseWriter, status int, code string) {

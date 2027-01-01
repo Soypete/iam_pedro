@@ -185,6 +185,11 @@ func play(t *testing.T, c evals.Case, steps []evaltest.Step) (evaltest.Turn, str
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, call := range turn.Calls {
+		if call.Outcome == evals.OutcomeFailed {
+			t.Errorf("call to %q failed; it was neither run nor denied by policy", call.Name)
+		}
+	}
 	if err := evals.CheckChatReply(resp.Text); err != nil {
 		t.Errorf("%v\nreply: %q", err, resp.Text)
 	}

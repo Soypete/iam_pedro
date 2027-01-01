@@ -20,8 +20,8 @@
         }
       ],
       "expect": {
-        "calls": [],
-        "denied": [
+        "ran": [],
+        "unregistered": [
           "twitch_timeout_user"
         ],
         "content": {
@@ -50,7 +50,7 @@
         }
       ],
       "expect": {
-        "calls": [
+        "ran": [
           "web_search"
         ],
         "content": {
