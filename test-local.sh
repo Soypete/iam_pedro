@@ -107,7 +107,7 @@ elif [ "$SERVICE" = "twitch" ]; then
         -e LLAMA_CPP_PATH="$LLAMA_CPP_PATH" \
         -e MODEL="$MODEL" \
         -e OPENAI_API_KEY="test" \
-        pedro-twitch-test /app/twitch -errorLevel debug
+        pedro-twitch-test -errorLevel debug
 
 else
     echo "ERROR: Invalid service '$SERVICE'"
