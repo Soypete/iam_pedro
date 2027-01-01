@@ -46,6 +46,8 @@ type ChatBackends struct {
 	// GitHubBaseURL overrides the GitHub API root. Empty means
 	// DefaultGitHubAPI.
 	GitHubBaseURL string
+	// Research tunes the research tool.
+	Research ResearchConfig
 }
 
 // chatConfig is the merged input of buildChatTools. A nil History means
@@ -55,13 +57,14 @@ type chatConfig struct {
 	GitHubBaseURL string
 	Searcher      pedro.Searcher
 	History       *HistorySearchConfig
+	Research      ResearchConfig
 }
 
 // NewChatTools is how Pedro's Twitch chat tools are wired: the bot and the
 // offline evals both call it, so they offer the model the same tools.
 // See buildChatTools for which tools it offers and when it fails.
 func NewChatTools(paths ChatPaths, backends ChatBackends) ([]aw.Tool, error) {
-	cfg := chatConfig{ChatPaths: paths, GitHubBaseURL: backends.GitHubBaseURL, Searcher: backends.Searcher}
+	cfg := chatConfig{ChatPaths: paths, GitHubBaseURL: backends.GitHubBaseURL, Searcher: backends.Searcher, Research: backends.Research}
 	if backends.Embedder != nil {
 		cfg.History = &HistorySearchConfig{
 			Embedder: backends.Embedder,
@@ -74,8 +77,9 @@ func NewChatTools(paths ChatPaths, backends ChatBackends) ([]aw.Tool, error) {
 
 // buildChatTools loads the templates and binds the chat tools: web_search
 // and info_lookup always, github_read when the allowlist names at least
-// one repository, and history_search when History is set. A bad template,
-// info file or allowlist is a startup error.
+// one repository, and history_search when History is set. research comes last
+// and covers the tools before it. A bad template, info file or allowlist is a
+// startup error.
 func buildChatTools(cfg chatConfig) ([]aw.Tool, error) {
 	catalog, err := LoadCatalog(cfg.TemplatesDir)
 	if err != nil {
@@ -116,6 +120,13 @@ func buildChatTools(cfg chatConfig) ([]aw.Tool, error) {
 		if err := add(NewHistorySearch(catalog, *cfg.History)); err != nil {
 			return nil, err
 		}
+	}
+	offered := make([]string, 0, len(out))
+	for _, t := range out {
+		offered = append(offered, t.Name())
+	}
+	if err := add(NewResearch(catalog, offered, cfg.Research)); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

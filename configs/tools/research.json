@@ -1,0 +1,22 @@
+[
+  {
+    "schema": "kei.tool-definition/v1",
+    "name": "research",
+    "description": "Ask several sources at the same time when one question needs two or more of them, for example what chat said earlier and what the web says now. Fill in only the sources the question needs. When one source is enough, call its own tool instead.",
+    "service": "research",
+    "permission": "research.sources.read",
+    "version": "1",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "history_query": {"type": "string", "description": "What to look for in this channel's chat history"},
+        "web_query": {"type": "string", "description": "What to search the web for"},
+        "info_topic": {"type": "string", "enum": ["links", "podcast", "projects", "schedule"], "description": "Which of SoyPeteTech's own facts to look up"},
+        "github_repo": {"type": "string", "description": "An approved public repository to read, as owner/name"},
+        "github_kind": {"type": "string", "enum": ["readme", "pulls", "issues", "commits"], "description": "What to read from github_repo (default readme)"}
+      },
+      "additionalProperties": false
+    },
+    "binding": {"connector_id": "pedro-in-process"}
+  }
+]

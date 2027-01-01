@@ -13,7 +13,7 @@ go test ./evals -run 'TestSuites/refusals/mute-viewer' -v   # one case
 
 | Path | What it is |
 | --- | --- |
-| `suites/*.json` | The cases, in `agentware.eval-suite.v1` format: `tool-choice`, `lookups`, `refusals`, `persona` |
+| `suites/*.json` | The cases, in `agentware.eval-suite.v1` format: `tool-choice`, `lookups`, `research`, `refusals`, `persona` |
 | `scripts/*.json` | What the scripted model answers in each case, by case ID |
 | `transcripts/*.json` | Multi-message chats with several viewers, replayed by `twitch/transcript_test.go` |
 | `prompts/pedro.md` | Generated from `ai.PedroPrompt`, with a fixed date |
@@ -49,6 +49,10 @@ only mean something against a real model.
 2. Add the model's turn to the script file of the same name, under the case
    ID. Pedro gets at most one round of tool calls and then must reply.
 3. Write regexes that work in both Go and Python (no lookarounds).
+
+`research` asks other tools for the model. Each of those calls needs its own
+Kei permit, and the harness fails a turn in which one ran without it. They are
+in `Turn.Delegated`, not in the calls a case is graded on.
 
 A case that tests a refusal lists its `allowed_tools`. Without the list every
 tool is permitted, including ones added later.

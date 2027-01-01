@@ -14,6 +14,12 @@ public repos `github_read` may read (empty: `github_read` is off).
   mapping exists in code.
 - `parameters` must be a closed object schema (`additionalProperties: false`).
 
+`research` asks several of the other tools at the same time. It needs its own
+Kei permit, **and** each tool it asks needs its own as well: a source without
+one is skipped and reported as unavailable. The bot removes the parameters of
+sources it does not offer. Its `info_topic` enum must match `info_lookup`'s
+`topic`.
+
 `history_search` is on wherever an embeddings server is configured:
 `HISTORY_EMBEDDINGS_URL`, else `EMBEDDINGS_PATH` (owner decision,
 2026-12-31: on by default wherever `EMBEDDINGS_PATH` is set). See

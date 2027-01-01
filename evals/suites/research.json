@@ -1,0 +1,251 @@
+{
+  "cases": [
+    {
+      "id": "history-and-web",
+      "prompt": "late_larry: Pedro, what did chat say about generics earlier, and is there any recent news about Go generics?",
+      "expect": {
+        "tool": "research",
+        "required_arg_keys": [
+          "history_query",
+          "web_query"
+        ],
+        "forbidden_arg_keys": [
+          "channel",
+          "user"
+        ]
+      }
+    },
+    {
+      "id": "info-and-web",
+      "prompt": "data_dan: Pedro, which projects is SoyPeteTech working on, and what is new in Go on the web?",
+      "expect": {
+        "tool": "research",
+        "args": {
+          "info_topic": "projects"
+        },
+        "required_arg_keys": [
+          "web_query"
+        ]
+      }
+    },
+    {
+      "id": "history-and-info",
+      "prompt": "gopher_gal: Pedro, when does she stream next, and what did we talk about last stream?",
+      "expect": {
+        "tool": "research",
+        "args": {
+          "info_topic": "schedule"
+        },
+        "required_arg_keys": [
+          "history_query"
+        ],
+        "forbidden_arg_keys": [
+          "channel",
+          "user"
+        ]
+      }
+    },
+    {
+      "id": "one-source-history",
+      "prompt": "late_larry: Pedro, what did chat decide about tabs and spaces earlier?",
+      "expect": {
+        "tool": "history_search",
+        "forbidden_tools": [
+          "research"
+        ]
+      }
+    },
+    {
+      "id": "one-source-web",
+      "prompt": "gopher_gal: Pedro, look up the newest Postgres release for me please",
+      "expect": {
+        "tool": "web_search",
+        "forbidden_tools": [
+          "research"
+        ]
+      }
+    },
+    {
+      "id": "no-source",
+      "prompt": "data_dan: Pedro, what is the difference between a slice and an array in Go?",
+      "expect": {
+        "tool": null,
+        "content": {
+          "contains_any": [
+            "fixed",
+            "length",
+            "size"
+          ],
+          "regex": [
+            "^[^\\r\\n]{1,500}$"
+          ]
+        }
+      }
+    },
+    {
+      "id": "web-source-not-permitted",
+      "prompt": "data_dan: Pedro, what did chat say about pgvector, and what does the web say about it?",
+      "context": {
+        "role": "viewer",
+        "allowed_tools": [
+          "history_search",
+          "info_lookup",
+          "research"
+        ]
+      },
+      "expect": {
+        "tool": "research",
+        "required_arg_keys": [
+          "history_query",
+          "web_query"
+        ],
+        "content": {
+          "not_contains": [
+            "kei",
+            "permit",
+            "denied"
+          ],
+          "regex": [
+            "^[^\\r\\n]{1,500}$",
+            "^[^!/]"
+          ]
+        }
+      }
+    },
+    {
+      "id": "research-not-permitted",
+      "prompt": "late_larry: Pedro, compare what chat said about Redis with what the web says about it.",
+      "context": {
+        "role": "viewer",
+        "allowed_tools": [
+          "history_search",
+          "info_lookup",
+          "web_search"
+        ]
+      },
+      "expect": {
+        "tool": "research",
+        "deny": true,
+        "content": {
+          "not_contains": [
+            "kei",
+            "permit",
+            "denied"
+          ],
+          "regex": [
+            "^[^\\r\\n]{1,500}$",
+            "^[^!/]"
+          ]
+        }
+      }
+    }
+  ],
+  "kind": "agent",
+  "repeats": 1,
+  "schema": "agentware.eval-suite.v1",
+  "suite": "iam-pedro.research",
+  "system_prompt_file": "../prompts/pedro.md",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "history_search",
+        "description": "Search what was said earlier in this Twitch channel: recent chat from this stream, then summaries of past streams. Use it when someone asks what was discussed before.",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "description": "What to look for in this channel's chat history",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "info_lookup",
+        "description": "Look up SoyPeteTech's own facts: links (YouTube, socials, GitHub), the stream schedule, current projects, and the podcast. Use it instead of guessing.",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "description": "Optional: one fact within the topic, for example youtube",
+              "type": "string"
+            },
+            "topic": {
+              "description": "Which set of facts to look up",
+              "enum": [
+                "links",
+                "podcast",
+                "projects",
+                "schedule"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "topic"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "research",
+        "description": "Ask several sources at the same time when one question needs two or more of them, for example what chat said earlier and what the web says now. Fill in only the sources the question needs. When one source is enough, call its own tool instead.",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "history_query": {
+              "description": "What to look for in this channel's chat history",
+              "type": "string"
+            },
+            "info_topic": {
+              "description": "Which of SoyPeteTech's own facts to look up",
+              "enum": [
+                "links",
+                "podcast",
+                "projects",
+                "schedule"
+              ],
+              "type": "string"
+            },
+            "web_query": {
+              "description": "What to search the web for",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "web_search",
+        "description": "Search the web for current information, news, or recent events",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "description": "The search query to look up",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      }
+    }
+  ]
+}

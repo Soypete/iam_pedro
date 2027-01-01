@@ -27,7 +27,7 @@ func repoCatalog(t *testing.T) *Catalog {
 
 func TestLoadCatalog_repoTemplates(t *testing.T) {
 	c := repoCatalog(t)
-	want := []string{GitHubReadName, HistorySearchName, InfoLookupName, WebSearchName}
+	want := []string{GitHubReadName, HistorySearchName, InfoLookupName, ResearchName, WebSearchName}
 	if got := c.Names(); !slices.Equal(got, want) {
 		t.Fatalf("Names() = %v, want %v", got, want)
 	}

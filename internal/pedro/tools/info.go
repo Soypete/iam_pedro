@@ -107,7 +107,7 @@ func NewInfoLookup(c *Catalog, topics map[string]InfoTopic) (pedro.SpecTool, err
 	if !ok {
 		return nil, fmt.Errorf("tools: no template named %q", InfoLookupName)
 	}
-	enum, err := topicEnum(spec.Parameters)
+	enum, err := topicEnum(spec.Parameters, "topic")
 	if err != nil {
 		return nil, err
 	}
@@ -122,18 +122,19 @@ func NewInfoLookup(c *Catalog, topics map[string]InfoTopic) (pedro.SpecTool, err
 	return c.Bind(InfoLookupName, &infoLookup{topics: topics, maxRunes: DefaultInfoOutputRunes})
 }
 
-func topicEnum(params map[string]any) ([]string, error) {
+// topicEnum is the sorted enum of the topic parameter named param.
+func topicEnum(params map[string]any, param string) ([]string, error) {
 	props, _ := params["properties"].(map[string]any)
-	topic, _ := props["topic"].(map[string]any)
+	topic, _ := props[param].(map[string]any)
 	raw, ok := topic["enum"].([]any)
 	if !ok {
-		return nil, fmt.Errorf("tools: info_lookup template needs a topic enum")
+		return nil, fmt.Errorf("tools: template parameter %q needs a topic enum", param)
 	}
 	out := make([]string, 0, len(raw))
 	for _, v := range raw {
 		s, ok := v.(string)
 		if !ok {
-			return nil, fmt.Errorf("tools: info_lookup topic enum must be strings")
+			return nil, fmt.Errorf("tools: the enum of template parameter %q must be strings", param)
 		}
 		out = append(out, s)
 	}
