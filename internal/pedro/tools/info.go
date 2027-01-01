@@ -103,11 +103,7 @@ type infoLookup struct {
 // NewInfoLookup binds the info_lookup template to the facts in topics. The
 // template's topic enum must list exactly the loaded topics.
 func NewInfoLookup(c *Catalog, topics map[string]InfoTopic) (pedro.SpecTool, error) {
-	spec, ok := c.Spec(InfoLookupName)
-	if !ok {
-		return nil, fmt.Errorf("tools: no template named %q", InfoLookupName)
-	}
-	enum, err := topicEnum(spec.Parameters)
+	enum, err := c.enum(InfoLookupName, "topic")
 	if err != nil {
 		return nil, err
 	}
@@ -120,25 +116,6 @@ func NewInfoLookup(c *Catalog, topics map[string]InfoTopic) (pedro.SpecTool, err
 		return nil, fmt.Errorf("tools: info_lookup topic enum %v does not match the info files %v", enum, loaded)
 	}
 	return c.Bind(InfoLookupName, &infoLookup{topics: topics, maxRunes: DefaultInfoOutputRunes})
-}
-
-func topicEnum(params map[string]any) ([]string, error) {
-	props, _ := params["properties"].(map[string]any)
-	topic, _ := props["topic"].(map[string]any)
-	raw, ok := topic["enum"].([]any)
-	if !ok {
-		return nil, fmt.Errorf("tools: info_lookup template needs a topic enum")
-	}
-	out := make([]string, 0, len(raw))
-	for _, v := range raw {
-		s, ok := v.(string)
-		if !ok {
-			return nil, fmt.Errorf("tools: info_lookup topic enum must be strings")
-		}
-		out = append(out, s)
-	}
-	sort.Strings(out)
-	return out, nil
 }
 
 type infoFactOut struct {

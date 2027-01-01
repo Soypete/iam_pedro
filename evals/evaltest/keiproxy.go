@@ -31,6 +31,7 @@ type decision struct {
 	argsDigest string
 	allowed    bool
 	traced     bool // the request named its agent run
+	delegated  bool // a tool made the call, not the model
 }
 
 // keiProxy is a fake kei-proxy runtime socket. The pinned Agentware module
@@ -188,6 +189,8 @@ func (p *keiProxy) authorize(w http.ResponseWriter, r *http.Request) {
 		tool: body.Tool, argsDigest: body.ArgsDigest,
 		allowed: slices.Contains(p.registered, body.Tool) && (p.permitted == nil || slices.Contains(p.permitted, body.Tool)),
 		traced:  body.Trace != nil && body.Trace.RunID != "",
+
+		delegated: body.DelegationDepth > 0,
 	}
 	p.decisions = append(p.decisions, d)
 	answer := "deny"

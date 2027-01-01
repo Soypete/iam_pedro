@@ -17,6 +17,7 @@ import (
 	"github.com/Soypete/twitch-llm-bot/faq"
 	"github.com/Soypete/twitch-llm-bot/internal/history"
 	"github.com/Soypete/twitch-llm-bot/internal/pedro"
+	pedroresearch "github.com/Soypete/twitch-llm-bot/internal/pedro/research"
 	pedrotools "github.com/Soypete/twitch-llm-bot/internal/pedro/tools"
 	"github.com/Soypete/twitch-llm-bot/logging"
 	"github.com/Soypete/twitch-llm-bot/metrics"
@@ -34,6 +35,7 @@ func main() {
 	var faqConfig string
 	toolPaths := pedrotools.DefaultChatPaths("")
 	var modelRefreshInterval time.Duration
+	var research pedrotools.ResearchConfig
 
 	flag.StringVar(&model, "model", os.Getenv("MODEL"), "Model for moderation and FAQ, served at LLAMA_CPP_PATH. Chat uses the Kei model profile only")
 	flag.StringVar(&logLevel, "errorLevel", "info", "Log level (debug, info, warn, error)")
@@ -46,10 +48,14 @@ func main() {
 	flag.StringVar(&toolPaths.InfoDir, "infoDir", toolPaths.InfoDir, "Directory of info_lookup facts (*.yaml)")
 	flag.StringVar(&toolPaths.GitHubAllowlistFile, "githubAllowlistFile", toolPaths.GitHubAllowlistFile, "File listing the public GitHub repos github_read may read. An empty path, or a file with no repos, denies every repo and github_read is not offered")
 	flag.DurationVar(&modelRefreshInterval, "modelRefreshInterval", pedro.DefaultModelRefreshInterval, "How often to re-read the Kei model profile")
+	flag.BoolVar(&research.Summaries, "researchSummaries", false, "Let the research tool shorten long results with the chat model")
+	flag.IntVar(&research.ModelSlots, "modelSlots", pedroresearch.DefaultModelSlots, "With -researchSummaries: how many requests the chat model server runs at once")
+	flag.IntVar(&research.ReservedSlots, "modelSlotsReserved", pedroresearch.DefaultReservedSlots, "With -researchSummaries: how many of -modelSlots stay free for chat replies (at least 1)")
 	flag.Parse()
 
 	// Initialize logger
 	logger := logging.NewLogger(logging.LogLevel(logLevel), os.Stdout)
+	research.Logger = logger.Logger
 
 	// ctx is cancelled by Shutdown. No signal is registered until IRC and
 	// FAQ setup are done, so Ctrl+C during setup still ends the process.
@@ -82,7 +88,7 @@ func main() {
 	if embeddingsModel == "" {
 		embeddingsModel = "nomic-embed-text"
 	}
-	chatTools, closeTools, err := setupChatTools(ctx, db, toolPaths, embeddingsPath, embeddingsModel, logger)
+	chatTools, closeTools, err := setupChatTools(ctx, db, toolPaths, research, embeddingsPath, embeddingsModel, logger)
 	if err != nil {
 		logger.Error("failed to set up pedro's chat tools", "error", err.Error())
 		os.Exit(1)
@@ -251,9 +257,9 @@ func historyEmbeddingsURL(historyURL, embeddingsPath string) string {
 // only when historyEmbeddingsURL finds an embeddings server; it reads the
 // archive in POSTGRES_URL and, when REDIS_URL is set and reachable, the
 // live store. The returned func closes the Redis connection.
-func setupChatTools(ctx context.Context, db *database.Postgres, paths pedrotools.ChatPaths, embeddingsPath, embeddingsModel string, logger *logging.Logger) ([]agenttools.Tool, func(), error) {
+func setupChatTools(ctx context.Context, db *database.Postgres, paths pedrotools.ChatPaths, research pedrotools.ResearchConfig, embeddingsPath, embeddingsModel string, logger *logging.Logger) ([]agenttools.Tool, func(), error) {
 	closeFn := func() {}
-	backends := pedrotools.ChatBackends{Searcher: pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient())}
+	backends := pedrotools.ChatBackends{Searcher: pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()), Research: research}
 	if embeddingsURL := historyEmbeddingsURL(os.Getenv("HISTORY_EMBEDDINGS_URL"), embeddingsPath); embeddingsURL == "" {
 		logger.Info("history_search disabled: neither HISTORY_EMBEDDINGS_URL nor EMBEDDINGS_PATH is set")
 	} else {

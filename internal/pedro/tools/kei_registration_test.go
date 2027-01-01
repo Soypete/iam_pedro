@@ -54,6 +54,7 @@ func TestKeiRegistration_pinsAuthorizationFields(t *testing.T) {
 		InfoLookupName:    {"service": "info", "source": "info", "enabled": true, "operation_class": "read", "route": harness(InfoLookupName)},
 		GitHubReadName:    {"service": "github", "source": "github", "enabled": true, "operation_class": "read", "route": harness(GitHubReadName)},
 		HistorySearchName: {"service": "history", "source": "history", "enabled": true, "operation_class": "read", "route": harness(HistorySearchName)},
+		ResearchName:      {"service": "research", "source": "research", "enabled": true, "operation_class": "read", "route": harness(ResearchName)},
 	}
 	if len(wireTools) != len(want) {
 		t.Fatalf("manifest has %d tools, want %d:\n%s", len(wireTools), len(want), raw)

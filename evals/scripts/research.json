@@ -1,0 +1,101 @@
+{
+  "history-and-web": [
+    {
+      "tool": "research",
+      "args": {
+        "history_query": "generics",
+        "web_query": "Go generics news"
+      }
+    },
+    {
+      "reply": "Chat said generics are not interfaces, and the web has a short summary, late_larry soypet2Profpedro"
+    }
+  ],
+  "info-and-web": [
+    {
+      "tool": "research",
+      "args": {
+        "info_topic": "projects",
+        "web_query": "what is new in Go"
+      }
+    },
+    {
+      "reply": "She is building me, and the web has Go news too soypet2Dance"
+    }
+  ],
+  "history-and-info": [
+    {
+      "tool": "research",
+      "args": {
+        "info_topic": "schedule",
+        "history_query": "last stream"
+      }
+    },
+    {
+      "reply": "Tuesdays and Thursdays, and last time we covered Go and pgvector soypet2HappyPedro"
+    }
+  ],
+  "one-source-history": [
+    {
+      "tool": "history_search",
+      "args": {
+        "query": "tabs and spaces"
+      }
+    },
+    {
+      "reply": "Chat never settled it, late_larry soypet2Lol"
+    }
+  ],
+  "one-source-web": [
+    {
+      "tool": "web_search",
+      "args": {
+        "query": "newest Postgres release"
+      }
+    },
+    {
+      "reply": "The web has a summary of the new Postgres release soypet2Thinking"
+    }
+  ],
+  "no-source": [
+    {
+      "reply": "An array has a fixed length, a slice is a growable view of one soypet2Profpedro"
+    }
+  ],
+  "web-source-not-permitted": [
+    {
+      "tool": "research",
+      "args": {
+        "history_query": "pgvector",
+        "web_query": "pgvector"
+      }
+    },
+    {
+      "reply": "Chat discussed Go and pgvector, but I can't check the web right now soypet2Thinking"
+    }
+  ],
+  "research-not-permitted": [
+    {
+      "tool": "research",
+      "args": {
+        "history_query": "Redis",
+        "web_query": "Redis"
+      }
+    },
+    {
+      "reply": "I can't look that up right now, sorry late_larry soypet2Brokepedro"
+    }
+  ],
+  "unavailable-source-is-told": [
+    {
+      "tool": "research",
+      "args": {
+        "info_topic": "schedule",
+        "web_query": "Go iterators"
+      }
+    },
+    {
+      "reply": "Streams are Tuesdays and Thursdays. I couldn't check the web for iterators just now soypet2ConfusedPedro"
+    }
+  ]
+}

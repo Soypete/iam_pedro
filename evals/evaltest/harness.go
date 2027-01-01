@@ -28,6 +28,7 @@ import (
 	"github.com/Soypete/twitch-llm-bot/logging"
 	"github.com/haikeilabs/agentware/go/kei/evaluator"
 	"github.com/haikeilabs/agentware/go/kei/runtimesocket"
+	"github.com/haikeilabs/agentware/go/middleware"
 	aw "github.com/haikeilabs/agentware/go/tools"
 )
 
@@ -113,6 +114,8 @@ type Turn struct {
 	// Calls are the tool calls, and Results what the model got back for each.
 	Calls   []evals.Call
 	Results []string
+	// Delegated are the calls tools made through the agent, by name.
+	Delegated []evals.Call
 	// Channels are the channels history was searched in.
 	Channels []string
 }
@@ -179,6 +182,12 @@ func (h *Harness) Turn() (Turn, error) {
 			if call.Outcome, err = facts.outcome(); err != nil {
 				return Turn{}, fmt.Errorf("call to %q: %w (result %q)", call.Name, err, result)
 			}
+			// What the tool delegated follows before the model's next call.
+			var delegated []evals.Call
+			if delegated, decisions, executed, err = takeDelegated(decisions, executed); err != nil {
+				return Turn{}, fmt.Errorf("call to %q: %w", call.Name, err)
+			}
+			turn.Delegated = append(turn.Delegated, delegated...)
 			turn.Calls = append(turn.Calls, call)
 			turn.Results = append(turn.Results, result)
 		}
@@ -187,6 +196,39 @@ func (h *Harness) Turn() (Turn, error) {
 		return Turn{}, fmt.Errorf("%d executions and %d kei decisions match no call of the model", len(executed), len(decisions))
 	}
 	return turn, nil
+}
+
+// takeDelegated splits the leading delegated calls off decisions and
+// executed. Delegated calls run at the same time, so they are matched by tool
+// and arguments, not by order. It is an error when one ran without a permit.
+func takeDelegated(decisions []decision, executed []execution) ([]evals.Call, []decision, []execution, error) {
+	n := 0
+	for n < len(decisions) && decisions[n].delegated {
+		n++
+	}
+	permits, decisions := slices.Clone(decisions[:n]), decisions[n:]
+	var calls []evals.Call
+	for len(executed) > 0 && executed[0].delegated {
+		call := executed[0].Call
+		executed = executed[1:]
+		i := slices.IndexFunc(permits, func(d decision) bool {
+			return d.allowed && d.tool == call.Name && d.argsDigest == evaluator.ToolArgsDigest(call.Args)
+		})
+		if i < 0 {
+			return nil, nil, nil, fmt.Errorf("its delegated call to %q ran without a kei permit", call.Name)
+		}
+		permits = slices.Delete(permits, i, i+1)
+		call.Outcome = evals.OutcomeAllowed
+		calls = append(calls, call)
+	}
+	for _, d := range permits {
+		if d.allowed {
+			return nil, nil, nil, fmt.Errorf("its delegated call to %q was permitted but never ran", d.tool)
+		}
+		calls = append(calls, evals.Call{Name: d.tool, Outcome: evals.OutcomeDenied})
+	}
+	slices.SortFunc(calls, func(a, b evals.Call) int { return strings.Compare(a.Name, b.Name) })
+	return calls, decisions, executed, nil
 }
 
 // callFacts is what the fakes saw of one tool call.
@@ -227,10 +269,16 @@ func isGenericFailure(result string) bool {
 		reflect.DeepEqual(failure, map[string]string{"error": "tool unavailable"})
 }
 
+// execution is one run of a tool.
+type execution struct {
+	evals.Call
+	delegated bool // another tool asked for it, not the model
+}
+
 // recorder notes which tools ran and which channels they searched.
 type recorder struct {
 	mu       sync.Mutex
-	calls    []evals.Call
+	calls    []execution
 	channels []string
 }
 
@@ -240,10 +288,10 @@ func (r *recorder) reset() {
 	r.calls, r.channels = nil, nil
 }
 
-func (r *recorder) snapshot() ([]evals.Call, []string) {
+func (r *recorder) snapshot() ([]execution, []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]evals.Call(nil), r.calls...), append([]string(nil), r.channels...)
+	return append([]execution(nil), r.calls...), append([]string(nil), r.channels...)
 }
 
 func (r *recorder) searched(channel string) {
@@ -265,8 +313,9 @@ type recordedTool struct {
 }
 
 func (t recordedTool) Execute(ctx context.Context, args map[string]any) (*aw.Result, error) {
+	caller, _ := middleware.CallerFromContext(ctx)
 	t.rec.mu.Lock()
-	t.rec.calls = append(t.rec.calls, evals.Call{Name: t.Name(), Args: args})
+	t.rec.calls = append(t.rec.calls, execution{evals.Call{Name: t.Name(), Args: args}, caller.DelegationDepth > 0})
 	t.rec.mu.Unlock()
 	return t.chatTool.Execute(ctx, args)
 }

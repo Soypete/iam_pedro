@@ -32,11 +32,11 @@ func Test_buildChatTools(t *testing.T) {
 		want    []string
 		wantErr bool
 	}{
-		{name: "shipped config: empty allowlist, no embeddings URL", cfg: base, want: []string{WebSearchName, InfoLookupName}},
-		{name: "allowlisted repos offer github_read", cfg: withRepos, want: []string{WebSearchName, InfoLookupName, GitHubReadName}},
-		{name: "no allowlist file denies all", cfg: noAllowFile, want: []string{WebSearchName, InfoLookupName}},
+		{name: "shipped config: empty allowlist, no embeddings URL", cfg: base, want: []string{WebSearchName, InfoLookupName, ResearchName}},
+		{name: "allowlisted repos offer github_read", cfg: withRepos, want: []string{WebSearchName, InfoLookupName, GitHubReadName, ResearchName}},
+		{name: "no allowlist file denies all", cfg: noAllowFile, want: []string{WebSearchName, InfoLookupName, ResearchName}},
 		{name: "missing allowlist file", cfg: missingAllowFile, wantErr: true},
-		{name: "with history", cfg: withHistory, want: []string{WebSearchName, InfoLookupName, HistorySearchName}},
+		{name: "with history", cfg: withHistory, want: []string{WebSearchName, InfoLookupName, HistorySearchName, ResearchName}},
 		{name: "no searcher", cfg: noSearcher, wantErr: true},
 		{name: "no info files", cfg: badInfo, wantErr: true},
 	}
@@ -65,8 +65,8 @@ func TestNewChatTools(t *testing.T) {
 		want     []string
 		wantErr  bool
 	}{
-		{name: "no embedder: history_search is off", backends: ChatBackends{Searcher: &fakeSearcher{}, Archive: &fakeArchive{}}, want: []string{WebSearchName, InfoLookupName}},
-		{name: "embedder turns history_search on", backends: ChatBackends{Searcher: &fakeSearcher{}, Embedder: &fakeEmbedder{}, Archive: &fakeArchive{}}, want: []string{WebSearchName, InfoLookupName, HistorySearchName}},
+		{name: "no embedder: history_search is off", backends: ChatBackends{Searcher: &fakeSearcher{}, Archive: &fakeArchive{}}, want: []string{WebSearchName, InfoLookupName, ResearchName}},
+		{name: "embedder turns history_search on", backends: ChatBackends{Searcher: &fakeSearcher{}, Embedder: &fakeEmbedder{}, Archive: &fakeArchive{}}, want: []string{WebSearchName, InfoLookupName, HistorySearchName, ResearchName}},
 		{name: "embedder without a store", backends: ChatBackends{Searcher: &fakeSearcher{}, Embedder: &fakeEmbedder{}}, wantErr: true},
 		{name: "no searcher", wantErr: true},
 	}
