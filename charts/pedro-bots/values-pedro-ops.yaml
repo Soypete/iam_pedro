@@ -12,6 +12,7 @@ secrets:
 
 twitchBot:
   image:
+    # Change together with twitchBot.kei.enabled (see values.yaml).
     tag: 2b5da70-alpine324
   # env: set in the private values file.
   secretEnv:
