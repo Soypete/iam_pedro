@@ -207,8 +207,9 @@ Key tables: `twitch_chat`, `bot_response`, `discord_ask_pedro`, `discord_twenty_
 - Chat takes its model and endpoint from the agent's Kei model profile, read through the kei-proxy socket (`internal/pedro/model.go`)
 - `-model`/`MODEL` and `LLAMA_CPP_PATH` are the fallback: no socket, kei-proxy unreachable, or a profile that is unassigned, not active or incomplete. Keep them set. The startup log line `pedro: model selected` names the source
 - The profile is re-read every 5 minutes (`-modelRefreshInterval`) and after a turn fails because the backend is unavailable. A change applies from the next turn; a failed re-read keeps the current model
-- Metrics: `model_profile_refresh_count`, `model_env_fallback_count`
-- The FAQ service and the moderation monitor still use `MODEL` and `LLAMA_CPP_PATH` only
+- Failed turns trigger at most one re-read per 30 seconds
+- Metrics: `model_profile_refresh_count`, `model_profile_refresh_fail_count`, `model_env_fallback_count`, `model_swap_count`
+- The FAQ service and the moderation monitor do not use the profile: they need `MODEL` and `LLAMA_CPP_PATH`, and the bot exits at startup if either is missing while one of them is on
 
 ### LLM Integration
 - Uses langchain-go, not direct OpenAI API
