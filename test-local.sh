@@ -23,6 +23,30 @@ if [ -z "$LLAMA_CPP_PATH" ]; then
     exit 1
 fi
 
+# The Twitch bot takes its chat model from Kei through kei-proxy and exits at
+# startup without it, so check before building anything.
+if [ "$SERVICE" = "twitch" ]; then
+    if [ -z "$KEI_RUNTIME_SOCKET_PATH" ]; then
+        echo "ERROR: KEI_RUNTIME_SOCKET_PATH environment variable not set"
+        echo "Start kei-proxy, then export the absolute path of its runtime socket"
+        echo "Example: export KEI_RUNTIME_SOCKET_PATH='/run/kei-proxy/runtime.sock'"
+        exit 1
+    fi
+
+    # ${VAR:+set} keeps the token itself out of 'bash -x' output.
+    if [ -z "${KEI_RUNTIME_TOKEN:+set}" ]; then
+        echo "ERROR: KEI_RUNTIME_TOKEN environment variable not set"
+        echo "Export it from your secret manager; do not write it to a file"
+        exit 1
+    fi
+
+    if [[ "$KEI_RUNTIME_SOCKET_PATH" != /* ]] || [ ! -S "$KEI_RUNTIME_SOCKET_PATH" ]; then
+        echo "ERROR: KEI_RUNTIME_SOCKET_PATH is not the absolute path of a socket: $KEI_RUNTIME_SOCKET_PATH"
+        echo "Is kei-proxy running?"
+        exit 1
+    fi
+fi
+
 # Stop existing container if running
 docker stop pedro-$SERVICE-test 2>/dev/null || true
 docker rm pedro-$SERVICE-test 2>/dev/null || true
@@ -71,11 +95,17 @@ elif [ "$SERVICE" = "twitch" ]; then
         exit 1
     fi
 
+    # The socket is mounted at its host path, so the same
+    # KEI_RUNTIME_SOCKET_PATH is right in the container. '-e NAME' without a
+    # value keeps the token off the docker command line.
     echo "Starting Twitch bot..."
     docker run --rm -it \
         --name pedro-twitch-test \
         -p 6061:6060 \
         -p 3000:3000 \
+        --mount "type=bind,source=$KEI_RUNTIME_SOCKET_PATH,target=$KEI_RUNTIME_SOCKET_PATH" \
+        -e KEI_RUNTIME_SOCKET_PATH \
+        -e KEI_RUNTIME_TOKEN \
         -e TWITCH_ID="$TWITCH_ID" \
         -e TWITCH_SECRET="$TWITCH_SECRET" \
         -e POSTGRES_URL="$POSTGRES_URL" \
