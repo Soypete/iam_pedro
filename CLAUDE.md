@@ -92,7 +92,7 @@ docker run pedro-keepalive
 ### Deployment
 The Twitch image runs kei-proxy and the bot in one container (`deploy/kei/entrypoint.sh`); the container
 exits if either stops. The Deployment must:
-- set `KEI_RUNTIME_TOKEN` (from a secret) and `KEI_RUNTIME_CONTROL_PLANE_URL`
+- set `KEI_RUNTIME_TOKEN` (from a secret) or `KEI_RUNTIME_TOKEN_FILE`, and `KEI_RUNTIME_CONTROL_PLANE_URL`
 - run as UID/GID 10001 with `fsGroup: 10001`
 - mount volumes on `/data` and `/run/kei-proxy`. Not on `/data/kei-proxy`: kei-proxy must own that directory
 - pass bot flags with `args:`. `command:` replaces the entrypoint and skips kei-proxy

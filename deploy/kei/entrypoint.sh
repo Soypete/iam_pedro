@@ -46,6 +46,12 @@ export KEI_PROXY_LISTEN_ADDR="${KEI_PROXY_LISTEN_ADDR:-127.0.0.1:8085}"
 log() { echo "entrypoint: $*" >&2; }
 fail() { log "$*; not starting the bot"; exit 1; }
 
+# For a token delivered as a file, such as by the OpenBao agent injector.
+if [ -n "${KEI_RUNTIME_TOKEN_FILE:-}" ]; then
+  KEI_RUNTIME_TOKEN="$(cat "$KEI_RUNTIME_TOKEN_FILE" 2>/dev/null)" || fail "cannot read KEI_RUNTIME_TOKEN_FILE ($KEI_RUNTIME_TOKEN_FILE)"
+  export KEI_RUNTIME_TOKEN
+  unset KEI_RUNTIME_TOKEN_FILE
+fi
 [ -n "${KEI_RUNTIME_TOKEN:+set}" ] || fail "KEI_RUNTIME_TOKEN is not set"
 [ -n "${KEI_RUNTIME_CONTROL_PLANE_URL:-}" ] || fail "KEI_RUNTIME_CONTROL_PLANE_URL is not set"
 case "$ready_timeout" in

@@ -294,6 +294,8 @@ func TestEntrypointDoesNotStartTheBot(t *testing.T) {
 		name, env, wantErr, wantEvents string
 	}{
 		{name: "no token", env: "KEI_RUNTIME_TOKEN=", wantErr: "KEI_RUNTIME_TOKEN is not set"},
+		{name: "token file is missing", env: "KEI_RUNTIME_TOKEN_FILE=/nonexistent", wantErr: "cannot read KEI_RUNTIME_TOKEN_FILE (/nonexistent)"},
+		{name: "token file is empty", env: "KEI_RUNTIME_TOKEN_FILE=/dev/null", wantErr: "KEI_RUNTIME_TOKEN is not set"},
 		{name: "no control plane URL", env: "KEI_RUNTIME_CONTROL_PLANE_URL=", wantErr: "KEI_RUNTIME_CONTROL_PLANE_URL is not set"},
 		{name: "bootstrap fails", env: "KEI_FAKE_BOOTSTRAP_EXIT=1", wantErr: "runtime bootstrap failed"},
 		{name: "serve exits before it is ready", env: "KEI_FAKE_SERVE_EXIT=0", wantErr: "exited before it was ready"},
@@ -389,6 +391,25 @@ func TestEntrypointSeparatesEnvironments(t *testing.T) {
 		if !strings.Contains(botEnv, want) {
 			t.Errorf("the bot's environment lacks %s", strings.SplitN(want, "=", 2)[0])
 		}
+	}
+}
+
+func TestEntrypointReadsTheTokenFile(t *testing.T) {
+	t.Parallel()
+	tokenFile := filepath.Join(t.TempDir(), "kei")
+	writeFile(t, tokenFile, fakeToken+"\n", 0o600)
+	c := newContainer(t, nil, "BOT_EXIT=0", "KEI_RUNTIME_TOKEN=", "KEI_RUNTIME_TOKEN_FILE="+tokenFile)
+	c.start(t)
+	if code := c.wait(t); code != 0 {
+		t.Errorf("exit %d, want 0; output:\n%s", code, c.output.String())
+	}
+	for _, name := range []string{"proxy.env", "bot.env"} {
+		if !strings.Contains(c.read(t, name), "KEI_RUNTIME_TOKEN="+fakeToken+"\n") {
+			t.Errorf("%s has no runtime token", name)
+		}
+	}
+	if strings.Contains(c.read(t, "proxy.calls"), fakeToken) {
+		t.Error("the runtime token is on kei-proxy's command line")
 	}
 }
 
