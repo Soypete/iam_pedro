@@ -1,12 +1,14 @@
 #!/bin/sh
 # Starts kei-proxy, then the Twitch bot, in one container.
 #
-#   entrypoint.sh [COMMAND] [ARGS...]     COMMAND defaults to /app/twitch
+#   entrypoint.sh [COMMAND] [ARGS...]     COMMAND defaults to default_cmd
 #
 # 1. `kei-proxy runtime bootstrap` checks KEI_RUNTIME_TOKEN with Kei.
 # 2. `kei-proxy serve` listens on KEI_RUNTIME_SOCKET_PATH.
-# 3. The bot starts once kei-proxy is ready, within KEI_PROXY_READY_TIMEOUT
-#    seconds (default 60).
+# 3. The bot starts once kei-proxy is ready.
+#
+# KEI_PROXY_READY_TIMEOUT is the limit for steps 1 and 2 together, in whole
+# seconds (default 60). KEI_PROXY_BIN is the kei-proxy binary.
 #
 # The bot never runs without kei-proxy: if a step fails or kei-proxy exits, the
 # container exits non-zero and Kubernetes restarts it. This script stays as
@@ -25,13 +27,14 @@
 # bounded stops; kei-proxy is always on.
 set -eu
 
+default_cmd=/app/twitch
 if [ "$#" -eq 0 ]; then
-  set -- /app/twitch
+  set -- "$default_cmd"
 else
-  case "$1" in -*) set -- /app/twitch "$@" ;; esac
+  case "$1" in -*) set -- "$default_cmd" "$@" ;; esac
 fi
 
-kei_proxy="${KEI_PROXY_PATH:-/usr/local/bin/kei-proxy}"
+kei_proxy="${KEI_PROXY_BIN:-/usr/local/bin/kei-proxy}"
 ready_timeout="${KEI_PROXY_READY_TIMEOUT:-60}"
 probe_timeout=5
 # Seconds from SIGTERM to SIGKILL. Together they must stay below the pod's
@@ -60,6 +63,9 @@ esac
 case "${KEI_PROXY_LISTEN_ADDR%:*}" in
   127.0.0.1|localhost|'[::1]') ;;
   *) fail "KEI_PROXY_LISTEN_ADDR ($KEI_PROXY_LISTEN_ADDR) must be a loopback address and port" ;;
+esac
+case "${KEI_PROXY_LISTEN_ADDR##*:}" in
+  ''|*[!0-9]*) fail "KEI_PROXY_LISTEN_ADDR ($KEI_PROXY_LISTEN_ADDR) must end in a port number" ;;
 esac
 
 # kei-proxy sets the mode of its state directory, so this user must own it. A
@@ -94,6 +100,8 @@ EOF
   exec env "$@"
 }
 
+# Empty unless the process is running or not yet waited for: after `wait` the
+# system can give the number to another process.
 proxy_pid=
 bot_pid=
 
@@ -131,7 +139,9 @@ stop_process() {
 stop_all() {
   trap '' TERM INT
   stop_process "$bot_pid" "$bot_stop_timeout"
+  bot_pid=
   stop_process "$proxy_pid" "$proxy_stop_timeout"
+  proxy_pid=
 }
 trap 'log "stopping"; stop_all; exit 143' TERM
 trap 'log "stopping"; stop_all; exit 130' INT
@@ -151,19 +161,24 @@ proxy_ready() {
 
 # In the background, because a shell handles signals during `wait` but not
 # during a foreground command.
+ready_deadline=$(($(date +%s) + ready_timeout))
 (exec_kei_proxy runtime bootstrap) &
 proxy_pid=$!
+if ! exits_within "$proxy_pid" "$ready_timeout"; then
+  stop_all
+  fail "kei-proxy runtime bootstrap did not finish in ${ready_timeout}s"
+fi
 wait "$proxy_pid" || fail "kei-proxy runtime bootstrap failed"
+proxy_pid=
 
 (exec_kei_proxy serve) &
 proxy_pid=$!
 
-ready_deadline=$(($(date +%s) + ready_timeout))
 until proxy_ready; do
   alive "$proxy_pid" || fail "kei-proxy serve exited before it was ready"
   if [ "$(date +%s)" -ge "$ready_deadline" ]; then
     stop_all
-    fail "kei-proxy serve was not ready after ${ready_timeout}s"
+    fail "kei-proxy serve was not ready ${ready_timeout}s after startup began"
   fi
   pause 0.5
 done
@@ -179,10 +194,12 @@ done
 status=0
 if alive "$bot_pid"; then
   wait "$proxy_pid" || status=$?
+  proxy_pid=
   log "kei-proxy exited with status $status; stopping the bot"
   [ "$status" -ne 0 ] || status=1
 else
   wait "$bot_pid" || status=$?
+  bot_pid=
   log "the bot exited with status $status"
 fi
 stop_all
