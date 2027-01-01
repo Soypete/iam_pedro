@@ -1,6 +1,9 @@
 package metrics
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -65,4 +68,24 @@ func TestServerStruct(t *testing.T) {
 		server := &Server{}
 		_ = server.Server
 	})
+}
+
+func TestRegisterSignInLinkHandler(t *testing.T) {
+	server := &Server{}
+	server.RegisterSignInLinkHandler(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"oauth_url":"https://id.twitch.tv/oauth2/authorize"}`))
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/signin-link", nil)
+	w := httptest.NewRecorder()
+	http.DefaultServeMux.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("status = %d, want %d", w.Code, http.StatusOK)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "oauth_url") {
+		t.Errorf("unexpected response body: %s", body)
+	}
 }

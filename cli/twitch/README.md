@@ -18,12 +18,51 @@ This is built using Github Actions.
 The following need to be specified at Runtime:
 
 ```
-docker run pedro-twitch -e OP_SERVICE_ACCOUNT ${1password_service_account} -e LLAMA_CPP_PATH ${tailscale_serve_address} -e TWITCH_ID ${twitch_clientID} -p 6060:6060
+docker run pedro-twitch -e OP_SERVICE_ACCOUNT ${1password_service_account} -e KEI_RUNTIME_SOCKET_PATH ${kei_proxy_socket} -e KEI_RUNTIME_TOKEN ${kei_runtime_token} -e TWITCH_ID ${twitch_clientID} -p 6060:6060
 ```
 
-The twitch ID needs to be available in plain text as it is used in the redirect URL for the twitch oauth. So this cannot be read in via the 1password secret manager. The LLAMA_CPP_PATH is the path to the openAI endpoints. This is the local path of the self hosted server. The password_service_account is the credential used to read in all secrets from the secret manager and should passed in at run time. IT is the only secret in your environment and can be easily rotated if needed. 
+The twitch ID needs to be available in plain text as it is used in the redirect URL for the twitch oauth. So this cannot be read in via the 1password secret manager. The LLAMA_CPP_PATH is the path to the openAI endpoints for FAQ and moderation. This is the local path of the self hosted server. The password_service_account is the credential used to read in all secrets from the secret manager and should passed in at run time. IT is the only secret in your environment and can be easily rotated if needed. 
 
 
 ```
 ```
 
+
+## Model
+
+Chat uses only the model and endpoint of the agent's Kei model profile.
+`KEI_RUNTIME_SOCKET_PATH` and `KEI_RUNTIME_TOKEN` are required, and the bot
+exits at startup when Kei serves no active profile. While it runs, it
+re-reads the profile every `-modelRefreshInterval` (default `5m`). If the
+profile is unassigned or deactivated, Pedro stops replying until one is
+active again; if kei-proxy is only unreachable, he keeps the model he has.
+Profiles that need a credential are not supported: Pedro sends no API key.
+
+`MODEL` (or `-model`) and `LLAMA_CPP_PATH` are only for FAQ and moderation,
+which do not use the profile. The bot exits at startup if either is missing
+while FAQ or moderation is on.
+
+## Chat tools
+
+Pedro's chat tools are JSON call templates in `configs/tools/`, loaded at
+startup and registered with kei-proxy. Every call is authorized by Kei; if
+kei-proxy is unreachable the tools are denied and Pedro still chats. All
+tools are read-only.
+
+| Tool | Reads | Configure |
+|---|---|---|
+| `web_search` | DuckDuckGo | always on |
+| `info_lookup` | `configs/info/*.yaml` | `-infoDir` |
+| `github_read` | public repos on the allowlist (unauthenticated API) | `-githubAllowlistFile`; ships empty, which denies every repo and leaves `github_read` out |
+| `history_search` | this channel's live chat (Redis), then archived summaries (Postgres) | on when an embeddings server is configured (see below); `REDIS_URL` adds the live store; `EMBEDDINGS_MODEL` picks the model |
+
+`history_search` embeds the query with the OpenAI-compatible server at
+`HISTORY_EMBEDDINGS_URL`. When that is unset it uses `EMBEDDINGS_PATH`, the
+same embeddings server (pedro-embeddings, e.g. `http://host:8081`) the FAQ
+service uses, so one variable normally configures both. `/v1` is appended
+when missing, as for `LLAMA_CPP_PATH`. With neither set, `history_search` is
+off. Set `HISTORY_EMBEDDINGS_URL` only to point history at a different
+embeddings server than FAQ.
+
+`-toolsDir` points at the templates (default `configs/tools`). The image
+copies `configs/tools` and `configs/info` to `/app/configs/`.

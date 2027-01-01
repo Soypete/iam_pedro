@@ -52,7 +52,7 @@ spec:
             {{- end }}
           envFrom:
             - secretRef:
-                name: {{ include "pedro-bots.fullname" . }}-secrets
+                name: {{ include "pedro-bots.secretName" . }}
           resources:
             limits:
               cpu: 100m
@@ -60,7 +60,7 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
-      {{- with .Values.nodeSelector }}
+      {{- with (.Values.keepalive.nodeSelector | default .Values.nodeSelector) }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}

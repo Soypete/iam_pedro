@@ -86,18 +86,25 @@ spec:
               valueFrom:
                 secretKeyRef:
                   key: twitchId
-                  name: pedro-secrets
+                  name: {{ include "pedro-bots.secretName" . }}
             - name: TWITCH_SECRET
               valueFrom:
                 secretKeyRef:
                   key: twitchSecret
-                  name: pedro-secrets
+                  name: {{ include "pedro-bots.secretName" . }}
             - name: TWITCH_TOKEN
               valueFrom:
                 secretKeyRef:
                   key: twitchToken
-                  name: pedro-secrets
+                  name: {{ include "pedro-bots.secretName" . }}
                   optional: true
+            {{- end }}
+            {{- range .Values.twitchBot.secretEnv }}
+            - name: {{ .name }}
+              valueFrom:
+                secretKeyRef:
+                  key: {{ .key }}
+                  name: {{ include "pedro-bots.secretName" $ }}
             {{- end }}
           volumeMounts:
             {{- if .Values.twitchBot.volumes }}
@@ -111,7 +118,7 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
         {{- if .Values.twitchBot.embedSidecar.enabled }}
         # Embeddings sidecar: CPU llama.cpp serving nomic-embed-text on :8081.
-        # mem-palace / FAQ reach it via http://localhost:8081 (EMBEDDINGS_PATH).
+        # The FAQ reaches it via http://localhost:8081 (EMBEDDINGS_PATH).
         - name: embed
           image: "{{ .Values.twitchBot.embedSidecar.image.repository }}:{{ .Values.twitchBot.embedSidecar.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -134,7 +141,7 @@ spec:
           resources:
             {{- toYaml .Values.twitchBot.embedSidecar.resources | nindent 12 }}
         {{- end }}
-      {{- with .Values.nodeSelector }}
+      {{- with (.Values.twitchBot.nodeSelector | default .Values.nodeSelector) }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -151,7 +158,7 @@ spec:
         {{- range .Values.twitchBot.volumes }}
         - name: {{ .name }}
           persistentVolumeClaim:
-            claimName: {{ .claimName | default "pedro-palaces" }}
+            claimName: {{ required "twitchBot.volumes[].claimName is required" .claimName }}
         {{- end }}
         {{- end }}
 {{- end }}

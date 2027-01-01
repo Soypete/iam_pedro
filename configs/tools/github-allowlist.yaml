@@ -1,0 +1,8 @@
+# Public GitHub repositories Pedro may read with the github_read tool and
+# repeat on stream. Empty means every repository is denied.
+#
+# TODO(owner): add the public repos Pedro may quote, one "owner/name" per
+# entry, for example:
+#   repos:
+#     - Soypete/iam_pedro
+repos: []

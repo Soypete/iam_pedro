@@ -77,7 +77,7 @@ The OpenBAO role must allow the service account. Update the auth role:
 
 ```bash
 vault write auth/kubernetes/role/pedro-bots \
-    bound_service_account_names="pedro-discord,pedro-twitch,pedro-keepalive,pedro-mempalace" \
+    bound_service_account_names="pedro-discord,pedro-twitch,pedro-keepalive" \
     bound_service_account_namespaces=chatbot \
     policies=pedro-bots-policy \
     ttl=24h

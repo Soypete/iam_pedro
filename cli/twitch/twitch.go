@@ -3,19 +3,25 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"os/signal"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Soypete/twitch-llm-bot/ai"
 	"github.com/Soypete/twitch-llm-bot/ai/twitchchat"
 	database "github.com/Soypete/twitch-llm-bot/database"
+	"github.com/Soypete/twitch-llm-bot/duckduckgo"
 	"github.com/Soypete/twitch-llm-bot/faq"
-	"github.com/Soypete/twitch-llm-bot/internal/mempalace"
+	"github.com/Soypete/twitch-llm-bot/internal/history"
+	"github.com/Soypete/twitch-llm-bot/internal/pedro"
+	pedrotools "github.com/Soypete/twitch-llm-bot/internal/pedro/tools"
 	"github.com/Soypete/twitch-llm-bot/logging"
 	"github.com/Soypete/twitch-llm-bot/metrics"
 	twitchirc "github.com/Soypete/twitch-llm-bot/twitch"
+	agenttools "github.com/haikeilabs/agentware/go/tools"
 )
 
 func main() {
@@ -26,26 +32,31 @@ func main() {
 	var enableModeration bool
 	var dryRun bool
 	var faqConfig string
-	var enableMemPalace bool
-	var memPalaceActiveDir string
-	var memPalaceArchiveDir string
+	var toolsDir string
+	var infoDir string
+	var githubAllowlistFile string
+	var modelRefreshInterval time.Duration
 
-	flag.StringVar(&model, "model", os.Getenv("MODEL"), "The model to use for the LLM")
+	flag.StringVar(&model, "model", os.Getenv("MODEL"), "Model for moderation and FAQ, served at LLAMA_CPP_PATH. Chat uses the Kei model profile only")
 	flag.StringVar(&logLevel, "errorLevel", "info", "Log level (debug, info, warn, error)")
 	flag.StringVar(&streamConfig, "streamConfig", "", "Path to stream context config file (e.g., 'configs/streams/golang-nov-2025.yaml')")
 	flag.StringVar(&modConfigPath, "modConfig", "", "Path to moderation config file (e.g., 'configs/moderation.yaml')")
 	flag.BoolVar(&enableModeration, "enableModeration", false, "Enable chat moderation system")
 	flag.BoolVar(&dryRun, "modDryRun", false, "Run moderation in dry-run mode (log actions without executing)")
 	flag.StringVar(&faqConfig, "faqConfig", "", "Path to FAQ config file for semantic FAQ responses (e.g., 'configs/faq/entries.yaml')")
-	flag.BoolVar(&enableMemPalace, "enableMemPalace", false, "Enable Mem Palace chat history system")
-	flag.StringVar(&memPalaceActiveDir, "memPalaceActiveDir", "/data/palaces/active", "Directory for active Mem Palace sessions")
-	flag.StringVar(&memPalaceArchiveDir, "memPalaceArchiveDir", "/data/palaces/archive", "Directory for archived Mem Palace sessions")
+	flag.StringVar(&toolsDir, "toolsDir", "configs/tools", "Directory of Pedro's tool call templates (*.json)")
+	flag.StringVar(&infoDir, "infoDir", "configs/info", "Directory of info_lookup facts (*.yaml)")
+	flag.StringVar(&githubAllowlistFile, "githubAllowlistFile", "configs/tools/github-allowlist.yaml", "File listing the public GitHub repos github_read may read. An empty path, or a file with no repos, denies every repo and github_read is not offered")
+	flag.DurationVar(&modelRefreshInterval, "modelRefreshInterval", pedro.DefaultModelRefreshInterval, "How often to re-read the Kei model profile")
 	flag.Parse()
 
 	// Initialize logger
 	logger := logging.NewLogger(logging.LogLevel(logLevel), os.Stdout)
 
-	ctx := context.Background()
+	// ctx is cancelled by Shutdown. No signal is registered until IRC and
+	// FAQ setup are done, so Ctrl+C during setup still ends the process.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	stop := make(chan os.Signal, 1)
 	wg := &sync.WaitGroup{}
 
@@ -73,11 +84,34 @@ func main() {
 	if embeddingsModel == "" {
 		embeddingsModel = "nomic-embed-text"
 	}
-	twitchllm, err := twitchchat.SetupWithStreamConfig(llmPath, model, streamConfig, logger)
+	chatTools, closeTools, err := setupChatTools(ctx, db, toolsDir, infoDir, githubAllowlistFile, embeddingsPath, embeddingsModel, logger)
+	if err != nil {
+		logger.Error("failed to set up pedro's chat tools", "error", err.Error())
+		os.Exit(1)
+	}
+	defer closeTools()
+	twitchllm, err := twitchchat.SetupWithStreamConfig(streamConfig, logger,
+		pedro.WithTools(chatTools...), pedro.WithChannel(twitchirc.Channel))
 	if err != nil {
 		logger.Error("failed to setup twitch LLM", "error", err.Error())
 		os.Exit(1)
 	}
+	// Register the template tools with kei-proxy in the background; Pedro
+	// chats meanwhile and Kei denies the tools until it succeeds. The
+	// retries stop when Shutdown cancels ctx.
+	go func() {
+		err := twitchllm.RegisterTools(ctx)
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			logger.Info("stopped registering pedro's chat tools: shutting down", "error", err.Error())
+		default:
+			logger.Error("pedro's chat tools are not registered with kei-proxy; Kei will deny them", "error", err.Error())
+		}
+	}()
+
+	// Follow the Kei model profile; stops on shutdown like the retries above.
+	go twitchllm.WatchModel(ctx, modelRefreshInterval)
 
 	// Load moderation config if enabled
 	var modConfig *ai.ModerationConfig
@@ -110,12 +144,18 @@ func main() {
 		)
 	}
 
+	moderationOn := modConfig != nil && modConfig.Enabled
+	if err := checkEnvModel(model, llmPath, moderationOn, faqConfig != ""); err != nil {
+		logger.Error("missing model configuration", "error", err.Error())
+		os.Exit(1)
+	}
+
 	var irc *twitchirc.IRC
 	// setup twitch IRC with optional moderation
-	if modConfig != nil && modConfig.Enabled {
-		irc, err = twitchirc.SetupTwitchIRCWithModeration(wg, twitchllm, model, db, db, modConfig, logger, "data")
+	if moderationOn {
+		irc, err = twitchirc.SetupTwitchIRCWithModeration(wg, twitchllm, twitchllm.ModelName, db, db, modConfig, model, logger)
 	} else {
-		irc, err = twitchirc.SetupTwitchIRC(wg, twitchllm, model, db, logger, "data")
+		irc, err = twitchirc.SetupTwitchIRC(wg, twitchllm, twitchllm.ModelName, db, logger)
 	}
 	if err != nil {
 		logger.Error("failed to setup twitch IRC", "error", err.Error())
@@ -141,32 +181,9 @@ func main() {
 	server.RegisterAuthHealthHandler(irc.AuthHealthHandler())
 	logger.Debug("auth health endpoint registered at /healthz/auth")
 
-	// Setup Mem Palace if enabled
-	if enableMemPalace {
-		logger.Info("setting up Mem Palace", "activeDir", memPalaceActiveDir, "archiveDir", memPalaceArchiveDir)
-		mpConfig := &mempalace.Config{
-			LLMPath:         llmPath,
-			ModelName:       model,
-			EmbeddingsPath:  embeddingsPath,
-			EmbeddingsModel: embeddingsModel,
-			HelixClient:     irc.GetHelixClient(),
-			Logger:          logger,
-			PollInterval:    30,
-			ActiveDir:       memPalaceActiveDir,
-			ArchiveDir:      memPalaceArchiveDir,
-		}
-		mp, err := mempalace.New(mpConfig)
-		if err != nil {
-			logger.Error("failed to setup Mem Palace", "error", err.Error())
-		} else {
-			if err := mp.Start(ctx, wg); err != nil {
-				logger.Error("failed to start Mem Palace", "error", err.Error())
-			} else {
-				irc.SetMemPalace(mp)
-				logger.Info("Mem Palace enabled and attached to Twitch IRC")
-			}
-		}
-	}
+	// Register sign-in link endpoint
+	server.RegisterSignInLinkHandler(irc.SignInLinkHandler())
+	logger.Debug("sign-in link endpoint registered at /auth/signin-link")
 
 	signal.Notify(stop, os.Interrupt)
 	logger.Info("Press Ctrl+C to exit")
@@ -183,7 +200,7 @@ func main() {
 				}
 				continue
 			}
-			if err := irc.Client.Connect(); err != nil {
+			if err := irc.Connect(); err != nil {
 				if strings.Contains(err.Error(), "login authentication failed") {
 					logger.Warn("auth failed, attempting refresh/re-auth")
 					if authErr := irc.AuthTwitch(ctx); authErr != nil {
@@ -200,7 +217,82 @@ func main() {
 			return
 		}
 	}()
-	Shutdown(ctx, wg, irc, stop, logger)
+	Shutdown(cancel, wg, irc, stop, logger)
+}
+
+// checkEnvModel fails when moderation or FAQ is on without MODEL and
+// LLAMA_CPP_PATH: both call that server directly and do not use the Kei
+// model profile.
+func checkEnvModel(model, llmPath string, moderation, faq bool) error {
+	var features []string
+	if moderation {
+		features = append(features, "moderation")
+	}
+	if faq {
+		features = append(features, "FAQ")
+	}
+	if len(features) == 0 || (strings.TrimSpace(model) != "" && strings.TrimSpace(llmPath) != "") {
+		return nil
+	}
+	return fmt.Errorf("MODEL (or -model) and LLAMA_CPP_PATH are both required with %s on: the Kei model profile covers chat only", strings.Join(features, " and "))
+}
+
+// historyEmbeddingsURL is the OpenAI-compatible base history_search embeds
+// with: HISTORY_EMBEDDINGS_URL, else EMBEDDINGS_PATH (the embeddings
+// server FAQ uses), with "/v1" appended when missing, as the LLM setup
+// does. Empty means history_search is off.
+func historyEmbeddingsURL(historyURL, embeddingsPath string) string {
+	u := strings.TrimSpace(historyURL)
+	if u == "" {
+		u = strings.TrimSpace(embeddingsPath)
+	}
+	return pedro.OpenAIBaseURL(u)
+}
+
+// setupChatTools builds Pedro's template tools. history_search is added
+// only when historyEmbeddingsURL finds an embeddings server; it reads the
+// archive in POSTGRES_URL and, when REDIS_URL is set and reachable, the
+// live store. The returned func closes the Redis connection.
+func setupChatTools(ctx context.Context, db *database.Postgres, toolsDir, infoDir, githubAllowlistFile, embeddingsPath, embeddingsModel string, logger *logging.Logger) ([]agenttools.Tool, func(), error) {
+	closeFn := func() {}
+	cfg := pedrotools.ChatConfig{
+		TemplatesDir:        toolsDir,
+		InfoDir:             infoDir,
+		GitHubAllowlistFile: githubAllowlistFile,
+		Searcher:            pedro.NewDuckDuckGoSearcher(duckduckgo.NewClient()),
+	}
+	if embeddingsURL := historyEmbeddingsURL(os.Getenv("HISTORY_EMBEDDINGS_URL"), embeddingsPath); embeddingsURL == "" {
+		logger.Info("history_search disabled: neither HISTORY_EMBEDDINGS_URL nor EMBEDDINGS_PATH is set")
+	} else {
+		hc := &pedrotools.HistorySearchConfig{
+			Embedder: history.NewOpenAIEmbedder(embeddingsURL, "", embeddingsModel, 10*time.Second),
+			Archive:  history.NewPostgresArchiveStore(db.DB()),
+		}
+		if redisURL := os.Getenv("REDIS_URL"); redisURL != "" {
+			pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			live, err := history.NewRedisLiveStoreFromURL(pingCtx, redisURL, 0)
+			cancel()
+			if err != nil {
+				logger.Warn("history_search: live store unavailable, searching the archive only", "error", err.Error())
+			} else {
+				hc.Live = live
+				closeFn = func() { _ = live.Close() }
+			}
+		}
+		cfg.History = hc
+		logger.Info("history_search enabled", "live", hc.Live != nil)
+	}
+	chatTools, err := pedrotools.BuildChatTools(cfg)
+	if err != nil {
+		closeFn()
+		return nil, func() {}, err
+	}
+	names := make([]string, 0, len(chatTools))
+	for _, t := range chatTools {
+		names = append(names, t.Name())
+	}
+	logger.Info("pedro chat tools offered to the model", "tools", strings.Join(names, ","))
+	return chatTools, closeFn, nil
 }
 
 // setupFAQService initializes the FAQ service from a config file.
@@ -241,25 +333,18 @@ func setupFAQService(db *database.Postgres, llmPath, embeddingsPath, embeddingsM
 	return faq.NewService(db.DB(), serviceConfig)
 }
 
-// Shutdown cancels the context and logs a message.
+// Shutdown waits for stop, cancels the main context (ending background
+// work such as tool registration), disconnects and exits.
 // TODO: this needs to be handled with an os signal
-func Shutdown(ctx context.Context, wg *sync.WaitGroup, irc *twitchirc.IRC, stop chan os.Signal, logger *logging.Logger,
+func Shutdown(cancel context.CancelFunc, wg *sync.WaitGroup, irc *twitchirc.IRC, stop chan os.Signal, logger *logging.Logger,
 ) {
 	<-stop
-	ctx.Done()
+	cancel()
 
 	if irc != nil {
-		err := irc.Client.Disconnect()
+		err := irc.Disconnect()
 		if err != nil {
 			logger.Error("error disconnecting twitch client", "error", err.Error())
-		}
-
-		// Cleanup palace sessions
-		if irc.GetSessionRegistry() != nil {
-			if err := irc.GetSessionRegistry().EndAll(); err != nil {
-				logger.Error("error ending palace sessions", "error", err.Error())
-			}
-			logger.Info("palace sessions cleaned up")
 		}
 	}
 	// wg.Done()

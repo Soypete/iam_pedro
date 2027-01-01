@@ -46,11 +46,9 @@ func TestSetupWithStreamConfig(t *testing.T) {
 func TestClientStruct(t *testing.T) {
 	t.Run("Client has required fields", func(t *testing.T) {
 		client := &Client{}
-		_ = client.llm
+		_ = client.agent
 		_ = client.chatHistory
-		_ = client.modelName
 		_ = client.logger
-		_ = client.ddgClient
 		_ = client.streamConfig
 		_ = client.streamAddendum
 	})

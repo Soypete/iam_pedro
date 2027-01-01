@@ -1,0 +1,20 @@
+[
+  {
+    "schema": "kei.tool-definition/v1",
+    "name": "github_read",
+    "description": "Read a public GitHub repository that SoyPeteTech has approved: its README, open pull requests, open issues, or recent commits.",
+    "service": "github",
+    "permission": "github.repo.read",
+    "version": "1",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "repo": {"type": "string", "description": "The repository as owner/name, for example Soypete/iam_pedro"},
+        "kind": {"type": "string", "enum": ["readme", "pulls", "issues", "commits"], "description": "What to read from the repository"}
+      },
+      "required": ["repo", "kind"],
+      "additionalProperties": false
+    },
+    "binding": {"connector_id": "pedro-in-process"}
+  }
+]

@@ -1,7 +1,7 @@
 # Embeddings sidecar
 
 A CPU-only llama.cpp server serving **nomic-embed-text** (768-dim, mean pooling) on `:8081`,
-run as a sidecar in the twitch-bot pod. mem-palace and FAQ reach it via `http://localhost:8081`.
+run as a sidecar in the twitch-bot pod. The FAQ reaches it via `http://localhost:8081`.
 
 This exists because the pedrogpt chat server runs Qwen3.6-27B **MTP**, which is incompatible with
 the embeddings graph (crashes on load) — so embeddings can't share that process.
@@ -31,5 +31,5 @@ at twitch-bot startup via goose — no manual migration step.
 POD=$(kubectl get pods -n chatbot -l app.kubernetes.io/component=twitch -o jsonpath='{.items[0].metadata.name}')
 kubectl exec -n chatbot "$POD" -c embed -- \
   curl -s localhost:8081/v1/embeddings -d '{"model":"nomic-embed-text","input":"hello"}'
-kubectl logs -n chatbot "$POD" -c twitch-bot | grep -i ontology   # mem-palace loaded via :8081
+kubectl logs -n chatbot "$POD" -c twitch-bot | grep -i faq   # FAQ uses :8081
 ```
