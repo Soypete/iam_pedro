@@ -96,8 +96,15 @@ exits if either stops. The Deployment must:
 - run as UID/GID 10001 with `fsGroup: 10001`
 - mount volumes on `/data` and `/run/kei-proxy`. Not on `/data/kei-proxy`: kei-proxy must own that directory
 - pass bot flags with `args:`. `command:` replaces the entrypoint and skips kei-proxy
+- keep `terminationGracePeriodSeconds` at 30 or more: stopping can take 20 seconds
 
-To ship a new kei-proxy, change `deploy/kei/kei-proxy.version` in a PR.
+**Deploy this image only together with** pedro-ops#40 (the OpenBao role for the token) and the
+`charts/pedro-bots` change that turns Kei on. The chart without it runs `/app/twitch/twitch`, which this
+image does not have.
+
+kei-proxy has 60 seconds to become ready; `KEI_PROXY_READY_TIMEOUT` (whole seconds) changes that. Exit
+codes are listed in `deploy/kei/entrypoint.sh`. To ship a new kei-proxy, change `kei-proxy.version` and
+`kei-proxy.sha256` in `deploy/kei` in one PR.
 
 Both bots run as pods in a k3s (Kubernetes) cluster. Images are pushed to the ZOT registry
 at `100.81.89.62:5000`. K8s manifests live in the `pedro-ops` repo.
