@@ -25,7 +25,8 @@ go run ./cli/discord -model "your-model-name" -errorLevel debug
 # KEI_RUNTIME_TOKEN exported; the bot exits at startup without an active Kei model profile
 go run ./cli/twitch -errorLevel debug
 
-# Same in a container (checks both settings and mounts the socket)
+# In a container: the image runs kei-proxy itself. Needs KEI_RUNTIME_TOKEN and
+# KEI_RUNTIME_CONTROL_PLANE_URL instead of a socket
 ./test-local.sh twitch
 
 # Run with stream context (provides Pedro with info about what's happening)
@@ -67,17 +68,18 @@ docker build -f cli/discord/discordBot.Dockerfile -t pedro-discord .
 docker build -f cli/twitch/twitchBot.Dockerfile -t pedro-twitch .
 docker build -f cli/keepalive/keepaliveBot.Dockerfile -t pedro-keepalive .
 
-# Run with required environment variables (mount the kei-proxy socket's directory)
-docker run -v /run/kei-proxy:/run/kei-proxy \
-  -e KEI_RUNTIME_SOCKET_PATH=/run/kei-proxy/runtime.sock -e KEI_RUNTIME_TOKEN="" \
+# Run with required environment variables. KEI_RUNTIME_TOKEN is exported, not
+# written here; the volume keeps kei-proxy's state
+docker run -v pedro-twitch-data:/data \
+  -e KEI_RUNTIME_TOKEN -e KEI_RUNTIME_CONTROL_PLANE_URL="https://app.haikeilabs.com" \
   -e POSTGRES_URL="" -e TWITCH_ID="" -e TWITCH_SECRET="" \
   -e POSTGRES_VECTOR_URL="" pedro-twitch
 
 # Run with stream config (mount configs directory)
 docker run \
   -v $(pwd)/configs:/app/configs:ro \
-  -v /run/kei-proxy:/run/kei-proxy \
-  -e KEI_RUNTIME_SOCKET_PATH=/run/kei-proxy/runtime.sock -e KEI_RUNTIME_TOKEN="" \
+  -v pedro-twitch-data:/data \
+  -e KEI_RUNTIME_TOKEN -e KEI_RUNTIME_CONTROL_PLANE_URL="https://app.haikeilabs.com" \
   -e POSTGRES_URL="" -e TWITCH_ID="" -e TWITCH_SECRET="" \
   pedro-twitch \
   -streamConfig "/app/configs/streams/golang-nov-2025.yaml"
@@ -88,8 +90,14 @@ docker run pedro-keepalive
 ```
 
 ### Deployment
-**Do not deploy a Twitch image built from `main` before Phase 3.6 (kei-proxy in the pod)**: without
-kei-proxy beside it, the bot exits at startup.
+The Twitch image runs kei-proxy and the bot in one container (`deploy/kei/entrypoint.sh`); the container
+exits if either stops. The Deployment must:
+- set `KEI_RUNTIME_TOKEN` (from a secret) and `KEI_RUNTIME_CONTROL_PLANE_URL`
+- run as UID/GID 10001 with `fsGroup: 10001`
+- mount volumes on `/data` and `/run/kei-proxy`. Not on `/data/kei-proxy`: kei-proxy must own that directory
+- pass bot flags with `args:`. `command:` replaces the entrypoint and skips kei-proxy
+
+To ship a new kei-proxy, change `deploy/kei/kei-proxy.version` in a PR.
 
 Both bots run as pods in a k3s (Kubernetes) cluster. Images are pushed to the ZOT registry
 at `100.81.89.62:5000`. K8s manifests live in the `pedro-ops` repo.
@@ -193,8 +201,9 @@ DISCORD_SECRET=...                       # Discord bot token
 # Twitch bot
 TWITCH_ID=...                           # Twitch OAuth client ID
 TWITCH_SECRET=...                       # Twitch OAuth client secret
-KEI_RUNTIME_SOCKET_PATH=...             # kei-proxy socket; required, the chat model comes from Kei
-KEI_RUNTIME_TOKEN=...                   # Kei runtime token, sent to kei-proxy only
+KEI_RUNTIME_CONTROL_PLANE_URL=...       # Kei gateway URL, for kei-proxy; required in the image
+KEI_RUNTIME_SOCKET_PATH=...             # kei-proxy socket; required, set by the image
+KEI_RUNTIME_TOKEN=...                   # Kei runtime token, for kei-proxy and the bot's calls to it
 KEI_SERVICE_PRINCIPAL_NAME=...          # Pedro's Kei identity (requires the socket)
 ```
 

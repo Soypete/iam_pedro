@@ -9,7 +9,7 @@ The AI chat bot that interacts with Twitch chat. It uses Oauth to connect to a t
 We use go build command to build. It is packaged and distributed as a docker image. The docker image is built using the Dockerfile in the cli/twitch directory of the project. The docker image is built using the following command:
 
 ```
-docker build -t pedro-twitch:latest -f cli/twitch/twitchbot.Dockerfile .
+docker build -t pedro-twitch:latest -f cli/twitch/twitchBot.Dockerfile .
 ```
 This is built using Github Actions.
 
@@ -18,8 +18,10 @@ This is built using Github Actions.
 The following need to be specified at Runtime:
 
 ```
-docker run pedro-twitch -e OP_SERVICE_ACCOUNT ${1password_service_account} -e KEI_RUNTIME_SOCKET_PATH ${kei_proxy_socket} -e KEI_RUNTIME_TOKEN ${kei_runtime_token} -e TWITCH_ID ${twitch_clientID} -p 6060:6060
+docker run -v pedro-twitch-data:/data -e KEI_RUNTIME_TOKEN -e KEI_RUNTIME_CONTROL_PLANE_URL -e TWITCH_ID -e TWITCH_SECRET -e POSTGRES_URL -p 6060:6060 pedro-twitch
 ```
+
+The image starts kei-proxy before the bot (`deploy/kei/entrypoint.sh`), so it needs the Kei runtime token and gateway URL. `-e NAME` passes the exported value without putting it on the command line.
 
 The twitch ID needs to be available in plain text as it is used in the redirect URL for the twitch oauth. So this cannot be read in via the 1password secret manager. The LLAMA_CPP_PATH is the path to the openAI endpoints for FAQ and moderation. This is the local path of the self hosted server. The password_service_account is the credential used to read in all secrets from the secret manager and should passed in at run time. IT is the only secret in your environment and can be easily rotated if needed. 
 

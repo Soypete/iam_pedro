@@ -26,25 +26,18 @@ if [ -z "$LLAMA_CPP_PATH" ]; then
     exit 1
 fi
 
-# The Twitch bot takes its chat model from Kei through kei-proxy and exits at
-# startup without it, so check before building anything.
+# The Twitch image runs kei-proxy beside the bot, and kei-proxy needs both of
+# these to start, so check before building anything.
 if [ "$SERVICE" = "twitch" ]; then
-    if [ -z "$KEI_RUNTIME_SOCKET_PATH" ]; then
-        echo "ERROR: KEI_RUNTIME_SOCKET_PATH environment variable not set"
-        echo "Start kei-proxy, then export the absolute path of its runtime socket"
-        echo "Example: export KEI_RUNTIME_SOCKET_PATH='/run/kei-proxy/runtime.sock'"
-        exit 1
-    fi
-
     if [ -z "${KEI_RUNTIME_TOKEN:+set}" ]; then
         echo "ERROR: KEI_RUNTIME_TOKEN environment variable not set"
         echo "Export it from your secret manager; do not write it to a file"
         exit 1
     fi
 
-    if [[ "$KEI_RUNTIME_SOCKET_PATH" != /* ]] || [ ! -S "$KEI_RUNTIME_SOCKET_PATH" ]; then
-        echo "ERROR: KEI_RUNTIME_SOCKET_PATH is not the absolute path of a socket: $KEI_RUNTIME_SOCKET_PATH"
-        echo "Is kei-proxy running?"
+    if [ -z "$KEI_RUNTIME_CONTROL_PLANE_URL" ]; then
+        echo "ERROR: KEI_RUNTIME_CONTROL_PLANE_URL environment variable not set"
+        echo "Example: export KEI_RUNTIME_CONTROL_PLANE_URL='https://app.haikeilabs.com'"
         exit 1
     fi
 fi
@@ -97,16 +90,15 @@ elif [ "$SERVICE" = "twitch" ]; then
         exit 1
     fi
 
-    # The socket is mounted at its host path, so the same
-    # KEI_RUNTIME_SOCKET_PATH is right in the container.
+    # The volume keeps kei-proxy's state between runs.
     echo "Starting Twitch bot..."
     docker run --rm -it \
         --name pedro-twitch-test \
         -p 6061:6060 \
         -p 3000:3000 \
-        --mount "type=bind,source=$KEI_RUNTIME_SOCKET_PATH,target=$KEI_RUNTIME_SOCKET_PATH" \
-        -e KEI_RUNTIME_SOCKET_PATH \
+        -v pedro-twitch-test-data:/data \
         -e KEI_RUNTIME_TOKEN \
+        -e KEI_RUNTIME_CONTROL_PLANE_URL \
         -e KEI_SERVICE_PRINCIPAL_NAME \
         -e TWITCH_ID="$TWITCH_ID" \
         -e TWITCH_SECRET \
