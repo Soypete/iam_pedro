@@ -69,7 +69,7 @@ func startFakeProxy(t *testing.T, body string) *fakeProxy {
 	t.Helper()
 	t.Setenv("KEI_RUNTIME_TOKEN", "test-runtime-token")
 	// macOS caps socket paths near 104 bytes; t.TempDir() is too long.
-	dir, err := os.MkdirTemp(".", "kei-")
+	dir, err := os.MkdirTemp("", "kei-")
 	if err != nil {
 		t.Fatalf("mkdir temp: %v", err)
 	}
@@ -262,6 +262,7 @@ func TestNew_failsWithoutProfile(t *testing.T) {
 				socket, reads = proxy.path, proxy.readCount
 			}
 			t.Setenv("KEI_RUNTIME_TOKEN", "test-runtime-token")
+			failures := metrics.ModelProfileRefreshFailCount.Value()
 			var logs bytes.Buffer
 			_, err := New(Config{
 				SocketPath:     socket,
@@ -277,6 +278,13 @@ func TestNew_failsWithoutProfile(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tt.wantText) {
 				t.Errorf("New() error = %v, want it to say %q", err, tt.wantText)
+			}
+			wantFails := int64(modelStartAttempts)
+			if tt.wantIs != nil { // nothing read, or Kei's own answer
+				wantFails = 0
+			}
+			if got := metrics.ModelProfileRefreshFailCount.Value() - failures; got != wantFails {
+				t.Errorf("fail count rose by %d, want %d", got, wantFails)
 			}
 			if got := reads(); got != tt.wantReads {
 				t.Errorf("profile reads = %d, want %d", got, tt.wantReads)
@@ -430,13 +438,19 @@ func TestWatchModel_pausesWithoutActiveProfile(t *testing.T) {
 			active := agentConfigBody(t, activeProfile("model-1", keiLLM.URL))
 			proxy := startFakeProxy(t, active)
 			logs := &syncBuffer{}
+			t.Cleanup(func() { metrics.ChatPausedNoActiveProfile.Set(0) })
 			agent := newModelAgent(t, proxy.path, logs)
+			exec := agent.active.Load().exec
 			waitForReads := startWatch(t, agent, proxy)
 			chat(t, agent)
 			calls := keiLLM.calls.Load()
 
+			failures, swaps := metrics.ModelProfileRefreshFailCount.Value(), metrics.ModelSwapCount.Value()
 			proxy.set(http.StatusOK, agentConfigBody(t, tt.profile))
 			waitForReads(4) // several re-reads in the same state
+			if got := metrics.ModelProfileRefreshFailCount.Value() - failures; got != 0 {
+				t.Errorf("fail count rose by %d for an answered read, want 0", got)
+			}
 			_, err := agent.Chat(context.Background(), ChatRequest{SystemPrompt: "you are pedro", UserMessage: "viewer: hi"})
 			if !errors.Is(err, ErrChatPaused) {
 				t.Fatalf("Chat() error = %v, want ErrChatPaused", err)
@@ -463,9 +477,18 @@ func TestWatchModel_pausesWithoutActiveProfile(t *testing.T) {
 			if got := metrics.ChatPausedNoActiveProfile.Value(); got != 0 {
 				t.Errorf("paused gauge = %d, want 0", got)
 			}
+			if agent.active.Load().exec != exec {
+				t.Error("resuming the same model rebuilt its backend")
+			}
+			if got := metrics.ModelSwapCount.Value() - swaps; got != 0 {
+				t.Errorf("swap count rose by %d for the same model, want 0", got)
+			}
 			for _, line := range []string{"chat paused until", "chat resumed"} {
 				if got := strings.Count(logs.String(), line); got != 1 {
 					t.Errorf("%q logged %d times, want 1", line, got)
+				}
+				if want := `level=WARN msg="pedro: ` + line; !strings.Contains(logs.String(), want) {
+					t.Errorf("logs do not contain %q: %s", want, logs.String())
 				}
 			}
 		})
@@ -480,6 +503,7 @@ func TestWatchModel_pausedTurnRereadsNow(t *testing.T) {
 	agent.refreshModel(context.Background())
 	t.Cleanup(func() { metrics.ChatPausedNoActiveProfile.Set(0) })
 	proxy.set(http.StatusOK, agentConfigBody(t, activeProfile("model-2", keiLLM.URL)))
+	swaps := metrics.ModelSwapCount.Value()
 	watchModel(t, agent, time.Hour)
 
 	if _, err := agent.Chat(context.Background(), ChatRequest{UserMessage: "viewer: hi"}); !errors.Is(err, ErrChatPaused) {
@@ -488,6 +512,21 @@ func TestWatchModel_pausedTurnRereadsNow(t *testing.T) {
 	eventually(t, "the new profile", func() bool { return agent.ModelName() == "model-2" })
 	if got := chat(t, agent); got != "kei/model-2" {
 		t.Errorf("reply = %q, want kei/model-2", got)
+	}
+	eventually(t, "the swap to be counted", func() bool { return metrics.ModelSwapCount.Value() == swaps+1 })
+}
+
+func TestNew_noSocketSkipsSubprocessWarning(t *testing.T) {
+	t.Setenv(runtimesocket.SocketPathEnv, "")
+	for _, principal := range []string{"", "pedro-twitch"} {
+		var logs bytes.Buffer
+		_, err := New(Config{ServicePrincipal: principal, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+		if !errors.Is(err, ErrNoModelSocket) {
+			t.Errorf("principal %q: New() error = %v, want ErrNoModelSocket", principal, err)
+		}
+		if logs.Len() != 0 {
+			t.Errorf("principal %q: logs = %q, want none", principal, logs.String())
+		}
 	}
 }
 

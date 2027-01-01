@@ -55,10 +55,10 @@ type modelConfig struct {
 }
 
 // readProfile reads the model profile assigned to Pedro's agent from
-// kei-proxy (GET /v1/agent-config) once, and counts the outcome. An
-// unassigned or inactive profile is ErrNoActiveProfile; any other error
-// means the profile could not be read or is incomplete. Errors are safe to
-// log: no credentials and no raw endpoint.
+// kei-proxy (GET /v1/agent-config) once. An unassigned or inactive profile
+// is ErrNoActiveProfile; any other error means the profile could not be read
+// or is incomplete, and counts as a failed read. Errors are safe to log: no
+// credentials and no raw endpoint.
 func readProfile(ctx context.Context, socket *runtimesocket.Client) (modelConfig, error) {
 	readCtx, cancel := context.WithTimeout(ctx, modelReadTimeout)
 	defer cancel()
@@ -72,6 +72,7 @@ func readProfile(ctx context.Context, socket *runtimesocket.Client) (modelConfig
 	switch {
 	case err == nil:
 		metrics.ModelProfileRefreshCount.Add(1)
+	case errors.Is(err, ErrNoActiveProfile): // Kei's answer, not a failed read
 	case ctx.Err() == nil: // a shutdown is not a failed read
 		metrics.ModelProfileRefreshFailCount.Add(1)
 	}
@@ -142,9 +143,6 @@ type activeModel struct {
 // ErrNoActiveProfile is Kei's answer, not a failed read, so it is returned
 // at once.
 func startupModel(ctx context.Context, socket *runtimesocket.Client, wait time.Duration, logger *slog.Logger) (modelConfig, error) {
-	if socket == nil {
-		return modelConfig{}, ErrNoModelSocket
-	}
 	for attempt := 1; ; attempt++ {
 		cfg, err := readProfile(ctx, socket)
 		if err == nil {
@@ -239,12 +237,17 @@ func (a *Agent) refreshModel(ctx context.Context) {
 	if !changed && !current.paused {
 		return
 	}
-	next, err := a.buildModel(cfg)
-	if err != nil {
-		a.logger.Error("pedro: could not build a backend for the new model, nothing changes", "error", err.Error())
-		return
+	next := *current
+	next.paused = false
+	if changed {
+		built, err := a.buildModel(cfg)
+		if err != nil {
+			a.logger.Error("pedro: could not build a backend for the new model, nothing changes", "error", err.Error())
+			return
+		}
+		next = *built
 	}
-	a.active.Store(next)
+	a.active.Store(&next)
 	if current.paused {
 		metrics.ChatPausedNoActiveProfile.Set(0)
 		a.logger.Warn("pedro: chat resumed: a kei model profile is active", "model", cfg.Model, "endpoint", loggableEndpoint(cfg.Endpoint))

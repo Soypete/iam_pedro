@@ -244,6 +244,9 @@ func New(cfg Config, opts ...Option) (*Agent, error) {
 	case servicePrincipal == "" && principalID != "":
 		return nil, errors.New("pedro: " + runtimesocket.ServicePrincipalIDEnv + " alone is not enough: Pedro's subject needs a service principal name, set " + runtimesocket.ServicePrincipalNameEnv)
 	}
+	if cfg.Backend == nil && configuredSocketPath(cfg) == "" {
+		return nil, ErrNoModelSocket
+	}
 	subject := strings.TrimSpace(cfg.Subject)
 	if subject == "" {
 		if servicePrincipal != "" {
