@@ -431,3 +431,21 @@ func TestRunChatTurn_storesCurrentModel(t *testing.T) {
 		t.Errorf("stored models = %v, want %v", db.responseModels, want)
 	}
 }
+
+func TestSetupTwitchIRC_requiresModelName(t *testing.T) {
+	setups := map[string]func() (*IRC, error){
+		"plain": func() (*IRC, error) {
+			return SetupTwitchIRC(&sync.WaitGroup{}, &fakeChatter{}, nil, &fakeChatResponseWriter{}, nil)
+		},
+		"with moderation": func() (*IRC, error) {
+			return SetupTwitchIRCWithModeration(&sync.WaitGroup{}, &fakeChatter{}, nil, &fakeChatResponseWriter{}, nil, nil, "moderation-model", nil)
+		},
+	}
+	for name, setup := range setups {
+		t.Run(name, func(t *testing.T) {
+			if irc, err := setup(); err == nil || irc != nil {
+				t.Fatalf("setup = %v, %v, want nil and an error", irc, err)
+			}
+		})
+	}
+}

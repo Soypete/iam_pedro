@@ -86,8 +86,12 @@ func SetupTwitchIRC(wg *sync.WaitGroup, llm ai.Chatter, modelName func() string,
 
 // SetupTwitchIRCWithModeration sets up the IRC with optional moderation support.
 // moderationModel is the model the moderation monitor calls on
-// LLAMA_CPP_PATH; it is separate from the chat model.
+// LLAMA_CPP_PATH; it is separate from the chat model. A nil modelName is an
+// error.
 func SetupTwitchIRCWithModeration(wg *sync.WaitGroup, llm ai.Chatter, modelName func() string, db database.ChatResponseWriter, modDB database.ModActionWriter, modConfig *ai.ModerationConfig, moderationModel string, logger *logging.Logger) (*IRC, error) {
+	if modelName == nil {
+		return nil, errors.New("twitch: modelName is required")
+	}
 	if logger == nil {
 		logger = logging.Default()
 	}
