@@ -23,20 +23,24 @@ docker run -e LLAMA_CPP_PATH="" -e POSTGRES_URL="" -e TWITCH_ID="" -e TWITCH_SEC
 
 ### Run the Twitch bot locally
 
-The Twitch bot takes its chat model from its Kei model profile, so kei-proxy must be running on your machine and these two settings must be exported:
+The Twitch bot takes its chat model from its Kei model profile, which it reads through kei-proxy. The Twitch image contains kei-proxy and starts it before the bot, so you don't run it yourself. Export these two settings:
 
-- `KEI_RUNTIME_SOCKET_PATH`: absolute path of the kei-proxy runtime socket
 - `KEI_RUNTIME_TOKEN`: the Kei runtime token. Export it from your secret manager; never write it to a file or put its value on a command line
+- `KEI_RUNTIME_CONTROL_PLANE_URL`: the Kei gateway URL, for example `https://app.haikeilabs.com`
 
 Optionally export `KEI_SERVICE_PRINCIPAL_NAME`, the name of the Kei service principal Pedro runs as. `test-local.sh` passes it on when it is set.
 
-The bot exits at startup if either required setting is missing or Kei serves no active profile.
+`./test-local.sh twitch` checks both settings, then builds the image and runs it. It also needs `MODEL`, `LLAMA_CPP_PATH`, `TWITCH_ID`, `TWITCH_SECRET` and `POSTGRES_URL`. kei-proxy's state is kept in the `pedro-twitch-test-data` volume.
 
-`./test-local.sh twitch` checks both settings, then builds the image and runs it with the socket mounted. It also needs `MODEL`, `LLAMA_CPP_PATH`, `TWITCH_ID`, `TWITCH_SECRET` and `POSTGRES_URL`.
+The container exits at startup if Kei rejects the token, kei-proxy has not checked the token and become ready within 60 seconds (`KEI_PROXY_READY_TIMEOUT`, in whole seconds), or Kei serves no active profile. It also exits if kei-proxy stops later. Exit codes:
 
-Docker Desktop on macOS may not connect containers to a socket on the host. If the bot cannot reach kei-proxy there, run it without a container: `go run ./cli/twitch -errorLevel debug`.
+| Code | Meaning |
+|---|---|
+| 1 | kei-proxy did not start, or it stopped with status 0. The last `entrypoint:` log line says which |
+| 130, 143 | Stopped by Ctrl+C or SIGTERM |
+| Other | The code of the process that exited first: the bot or kei-proxy |
 
-**Do not deploy a Twitch image built from `main` before Phase 3.6 (kei-proxy in the pod) is done.** Without kei-proxy beside it, the bot exits at startup.
+To run without a container, start kei-proxy yourself, export `KEI_RUNTIME_SOCKET_PATH` (the absolute path of its socket) and `KEI_RUNTIME_TOKEN`, then run `go run ./cli/twitch -errorLevel debug`.
 
 ## Chat Experience
 
