@@ -20,7 +20,7 @@ helm template pedro charts/pedro-bots -n chatbot | grep -A20 "twitch-bot"
 
 - Service accounts must be added to Vault kubernetes auth role: `vault write auth/kubernetes/role/pedro bound_service_account_names=pedro-twitch,pedro-discord bound_service_account_namespaces=chatbot policies=pedro-all ttl=1h`
 - Foundary stack.yaml supports `k8s_auth_roles` config for openbao component
-- Vault secrets injected as files in `/vault/secrets/` must be sourced in container command: `. /vault/secrets/twitch && . /vault/secrets/postgres && exec /app/twitch/twitch <args>`
+- Vault secrets injected as files in `/vault/secrets/` must be sourced in container command: `. /vault/secrets/twitch && . /vault/secrets/postgres && exec /app/twitch/twitch <args>`. Not with `twitchBot.kei.enabled`: that image reads the token file itself (`KEI_RUNTIME_TOKEN_FILE`), so the chart sets no command
 
 ## Architecture
 

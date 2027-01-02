@@ -1,0 +1,21 @@
+{{- $kei := .Values.twitchBot.kei | default dict }}
+{{- if and .Values.twitchBot.enabled $kei.enabled }}
+# kei-proxy state for the Twitch bot, including audit records not sent yet.
+# Kept when kei is turned off; delete it by hand.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "pedro-bots.twitchKeiStateClaim" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pedro-bots.labels" . | nindent 4 }}
+    app.kubernetes.io/component: twitch
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ required "twitchBot.kei.persistence.storageClass is required" $kei.persistence.storageClass }}
+  resources:
+    requests:
+      storage: {{ required "twitchBot.kei.persistence.size is required" $kei.persistence.size }}
+{{- end }}
